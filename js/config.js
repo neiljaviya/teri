@@ -14,4 +14,11 @@
 //   appId: "1:1234567890:web:abc123",
 // };
 
-export const firebaseConfig = null;
+export const firebaseConfig = {
+  apiKey: "AIzaSyBCjMZDAxKKHoRXFZppIUiONG5litBmweo",
+  authDomain: "teri-game.firebaseapp.com",
+  projectId: "teri-game",
+  storageBucket: "teri-game.firebasestorage.app",
+  messagingSenderId: "739256478543",
+  appId: "1:739256478543:web:6d7eed15ff7e99b203f33a"
+};
