@@ -1,0 +1,17 @@
+// Firebase settings for online play.
+//
+// Leave this as `null` to run in local test mode (every browser tab on one
+// device is a separate player). To play online with friends, follow the
+// "Turn on online play" steps in README.md and paste your web app config here:
+//
+// export const firebaseConfig = {
+//   apiKey: "AIza...",
+//   authDomain: "your-project.firebaseapp.com",
+//   databaseURL: "https://your-project-default-rtdb.firebaseio.com",   // or ...firebasedatabase.app outside the US
+//   projectId: "your-project",
+//   storageBucket: "your-project.appspot.com",
+//   messagingSenderId: "1234567890",
+//   appId: "1:1234567890:web:abc123",
+// };
+
+export const firebaseConfig = null;
