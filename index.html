@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en" data-theme="ajrakh">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1b2554">
+  <meta name="description" content="Play Teri, the Gujarati team card game, online with friends. Create a room, share the code, and play on any phone, tablet or computer.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Teri">
+  <title>Teri</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="preload" href="fonts/baloo-bhai-2-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/hind-vadodara-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="css/style.css">
+  <script>try { var t = localStorage.getItem('teri-theme'); if (/^(ajrakh|skeuo|glass|spatial|neo|clay)$/.test(t)) document.documentElement.dataset.theme = t; } catch (e) {}</script>
+</head>
+<body>
+  <div id="app"><div class="loading">Shuffling…</div></div>
+  <div id="sheet-root"></div>
+  <div id="toasts" aria-live="polite"></div>
+  <noscript><p style="padding:20px">Teri needs JavaScript to run.</p></noscript>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
