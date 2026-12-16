@@ -3,11 +3,12 @@
 // so you can try a full game on one computer before setting up Firebase.
 
 const PREFIX = 'teri-db:';
-const COLLECTIONS = ['players', 'hands', 'actions', 'notices'];
+const COLLECTIONS = ['players', 'hands', 'actions', 'notices', 'chat'];
+const TOP_COLLECTIONS = ['lobbies', 'chatPresets', 'stickers', 'roomIndex'];
 
 // Data is stored in "documents" so separate tabs rarely write the same key.
 function docDepth(segs) {
-  if (segs[0] === 'lobbies') return 2;
+  if (TOP_COLLECTIONS.includes(segs[0])) return 2;
   if (segs[0] === 'rooms') return COLLECTIONS.includes(segs[2]) ? 4 : 3;
   return 1;
 }
@@ -139,6 +140,18 @@ export function createLocalNet() {
       setTimeout(() => sub.check(), 0);
       return () => subs.delete(sub);
     },
+    subscribeLast(path, n, cb) {
+      return this.subscribe(path, (val) => {
+        if (!val) return cb(null);
+        const keys = Object.keys(val).sort().slice(-n);
+        cb(Object.fromEntries(keys.map((k) => [k, val[k]])));
+      });
+    },
+    queryOnce: async (path, { endAtValue, limit = 25 }) => {
+      const val = read(path) || {};
+      const hits = Object.entries(val).filter(([, v]) => typeof v === 'number' && v <= endAtValue).sort((a, b) => a[1] - b[1]).slice(0, limit);
+      return hits.length ? Object.fromEntries(hits) : null;
+    },
     onChildAdded(path, cb) {
       const seen = new Set();
       const sub = {
@@ -170,4 +183,16 @@ export function createLocalNet() {
       return Promise.resolve();
     },
   };
+}
+
+// In test mode the admin panel needs no sign-in: it edits this browser's data.
+export function createLocalAdminNet(net) {
+  const user = { uid: net.uid, email: 'test mode' };
+  return Object.assign(Object.create(net), {
+    user: () => user,
+    onUser: (cb) => { setTimeout(() => cb(user), 0); return () => {}; },
+    signIn: async () => {},
+    signOut: async () => {},
+    resetPassword: async () => {},
+  });
 }
