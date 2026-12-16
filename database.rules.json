@@ -3,16 +3,53 @@
     ".read": false,
     ".write": false,
 
+    "settings": {
+      ".read": "auth != null",
+      ".write": "auth != null && auth.token.email === 'neiljaviya4@gmail.com'",
+      "dealStyle": { ".validate": "newData.val() === 'random' || newData.val() === 'real'" },
+      "shuffles": { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 7" },
+      "allowCustomText": { ".validate": "newData.isBoolean()" },
+      "roomTtlMin": { ".validate": "newData.isNumber() && newData.val() >= 15 && newData.val() <= 1440" },
+      "$other": { ".validate": false }
+    },
+
+    "chatPresets": {
+      ".read": "auth != null",
+      "$id": {
+        ".write": "auth != null && auth.token.email === 'neiljaviya4@gmail.com'",
+        ".validate": "newData.hasChildren(['text']) && newData.child('text').isString() && newData.child('text').val().length >= 1 && newData.child('text').val().length <= 40"
+      }
+    },
+
+    "stickers": {
+      ".read": "auth != null",
+      "$id": {
+        ".write": "auth != null && auth.token.email === 'neiljaviya4@gmail.com'",
+        ".validate": "newData.hasChildren(['data']) && newData.child('data').isString() && newData.child('data').val().beginsWith('data:image/') && newData.child('data').val().length <= 400000"
+      }
+    },
+
+    "roomIndex": {
+      ".read": "auth != null",
+      ".indexOn": ".value",
+      "$code": {
+        ".write": "auth != null && ((newData.isNumber() && newData.val() > now - 300000 && newData.val() < now + 300000 && root.child('rooms').child($code).child('players').child(auth.uid).exists()) || (!newData.exists() && data.val() < now - 900000) || auth.token.email === 'neiljaviya4@gmail.com')"
+      }
+    },
+
     "lobbies": {
       ".read": "auth != null",
       "$code": {
-        ".write": "auth != null && (root.child('rooms').child($code).child('meta/hostUid').val() === auth.uid || (!newData.exists() && data.child('updatedAt').val() < now - 21600000))",
+        ".write": "auth != null && (root.child('rooms').child($code).child('meta/hostUid').val() === auth.uid || auth.token.email === 'neiljaviya4@gmail.com' || (!newData.exists() && (data.child('updatedAt').val() < now - 21600000 || root.child('roomIndex').child($code).val() < now - 900000)))",
         ".validate": "newData.hasChildren(['hostUid', 'seated', 'total', 'updatedAt']) && newData.child('hostName').isString() && newData.child('hostName').val().length <= 24"
       }
     },
 
     "rooms": {
+      ".read": "auth != null && auth.token.email === 'neiljaviya4@gmail.com'",
       "$code": {
+        ".write": "auth != null && (auth.token.email === 'neiljaviya4@gmail.com' || (!newData.exists() && root.child('roomIndex').child($code).val() < now - 900000))",
+
         "meta": {
           ".read": "auth != null",
           ".write": "auth != null && ((!data.exists() && newData.child('hostUid').val() === auth.uid) || data.child('hostUid').val() === auth.uid)",
@@ -64,6 +101,14 @@
           "$id": {
             ".write": "auth != null && (root.child('rooms').child($code).child('meta/hostUid').val() === auth.uid || (!data.exists() && newData.child('uid').val() === auth.uid && root.child('rooms').child($code).child('players').child(auth.uid).exists()))",
             ".validate": "newData.hasChildren(['uid', 'a', 't']) && newData.child('a').isString() && newData.child('a').val().length < 400"
+          }
+        },
+
+        "chat": {
+          ".read": "auth != null",
+          "$id": {
+            ".write": "auth != null && !data.exists() && newData.child('u').val() === auth.uid && root.child('rooms').child($code).child('players').child(auth.uid).exists()",
+            ".validate": "newData.hasChildren(['u', 'n', 'k', 't']) && newData.child('n').isString() && newData.child('n').val().length <= 24 && newData.child('t').isNumber() && (newData.child('k').val() === 'p' || newData.child('k').val() === 's' || (newData.child('k').val() === 'x' && root.child('settings/allowCustomText').val() !== false)) && (!newData.child('x').exists() || (newData.child('x').isString() && newData.child('x').val().length <= 80)) && (!newData.child('s').exists() || (newData.child('s').isString() && newData.child('s').val().length <= 40))"
           }
         }
       }

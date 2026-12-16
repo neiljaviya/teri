@@ -24,7 +24,46 @@ Out of the box the site runs in **local test mode**: every browser tab on the sa
 
 The Firebase web config is not a password; it is meant to be public. What protects the game is the rules file you published in step 4.
 
+Every device reads `js/config.js` fresh each time the page opens, so a change to it takes effect on the next reload. To check that two devices are on the same setup, look at the bottom of the home screen: online it says "Online through Firebase project …", and in test mode a red "Test mode: this device only" label appears under the title. Rooms made in test mode exist only in that one browser, so other devices can't join them.
+
 The free Spark plan allows 100 simultaneous connections, which is about a dozen full 8-player tables at once.
+
+## 3. Set up the admin panel
+
+The admin panel is at your site address with `?admin` on the end (for example `https://neiljaviya.github.io/teri/?admin`), or from the small **Admin** link at the bottom of the home screen. Only the email in `js/config.js` (`adminEmail`) can use it, and `database.rules.json` enforces the same email on every change, so if you ever change the admin email, change it in both files.
+
+1. In Firebase, open **Security › Authentication › Sign-in method**, choose **Add new provider › Email/Password**, turn it on and save. Leave Anonymous on too; players still use it.
+2. Open the **Users** tab, click **Add user**, and enter the admin email and a password of your choice.
+3. Publish the latest `database.rules.json` again (**Realtime Database › Rules**): the admin, chat and room clean-up features need it.
+4. Open `?admin`, sign in, and you're in. **Forgot password** emails you a reset link.
+
+Signing in to the admin panel doesn't change your player identity, so you can stay in a game in another tab.
+
+From the admin panel you can:
+
+- **Dealing**: switch between *Shuffled* (a perfect shuffle, one card at a time) and *Real-life* (see below), and set how many hand shuffles happen between rounds.
+- **Chat**: add or delete quick messages, and allow or block typed messages.
+- **Stickers**: upload pictures from your phone or computer. They're shrunk to a small size and stored in the database, so you don't need Firebase Storage or a paid plan. GIFs under 150 KB keep their animation.
+- **Rooms**: see open rooms, close one, choose how long an empty room lives, and clear out rooms made before room expiry existed.
+
+### Real-life dealing
+
+When the admin picks *Real-life*, Teri deals the way people do at a table:
+
+- Everyone gets 9 cards, then 8, then 8, starting with the player who gets the first card.
+- One player on each team (the first to win a trick for that team) collects the team's tricks. Each trick is swept up in no particular order, and you can see the team's trick count on that player's seat.
+- At the end of the round, both teams' piles and any unplayed hands are picked up in random order and stacked together.
+- The stack then gets the set number of riffle shuffles and a cut, and is dealt 9, 8, 8 again.
+
+The first round of every game uses a freshly shuffled pack. Fewer shuffles leave more same-suit clumps from the last round, so hands tend to be more lopsided; in testing, the longest suit in a hand averaged 11 cards with two shuffles against 10.3 with a perfect shuffle. Seven riffles is about as mixed as a perfect shuffle.
+
+## Chat and stickers
+
+The speech-bubble button at the top of the game opens **Quick** messages, **Stickers** and **Write** (if the admin allows typed messages). Whatever you send pops up over your seat on everyone's screen for a few seconds, and the latest messages are listed underneath. Until the admin adds quick messages, players get a built-in set (Kem cho!, Saras!, Chalo, jaldi! and a few more).
+
+## Rooms expire
+
+Every device in a room checks in every couple of minutes. Once nobody has been connected to a room for the time set in the admin panel (30 minutes unless you change it), the next person to open Teri anywhere deletes it, along with its chat. Closing the app without pressing **Leave** counts as gone, so a long break with every phone locked will end the game. Anyone still on the room's screen when it closes is sent back home.
 
 ## Table styles
 
@@ -64,6 +103,7 @@ Keep the game open on the host's device. If the host's phone locks or drops out,
 - Challenge: after the first card of the round and before the second, any player on the team that didn't set trump can challenge. The loser then takes 4 times their target.
 - If anyone holds only trumps, players with no trumps sit out the rest of the round. If a whole team is sitting out, the other team is given the remaining tricks.
 - First team to 100 points loses (the host can pick 50, 100, 150 or 200 in the lobby).
+- Dealing is either a perfect shuffle dealt one at a time, or the real-life deal described above, chosen in the admin panel.
 
 ### Choices I made where the rules didn't say
 
@@ -82,8 +122,9 @@ These are easy to change in [`js/engine.js`](js/engine.js):
 | `js/engine.js` | All game rules: deck, dealing, bidding, tricks, scoring |
 | `js/room.js` | Rooms, syncing and the host's referee |
 | `js/main.js` | The interface |
+| `js/admin.js` | The admin panel |
 | `js/net/firebase.js`, `js/net/local.js` | Online mode and local test mode |
-| `js/config.js` | Your Firebase settings |
+| `js/config.js` | Your Firebase settings and the admin email |
 | `database.rules.json` | Security rules to paste into Firebase |
 | `vendor/firebase.js` | Firebase SDK 13.5.1, bundled so the site has no other dependencies |
 | `fonts/` | Baloo Bhai 2, Hind Vadodara and Poppins (SIL Open Font License) |
@@ -103,4 +144,7 @@ To try the site on your own computer, serve the folder (for example `python3 -m 
 
 - **"Sign-in is switched off"**: enable Anonymous in Security › Authentication › Sign-in method.
 - **"The database refused the request"**: publish the rules from `database.rules.json`.
+- **Admin panel says "Wrong email or password"**: check the user exists under Authentication › Users with exactly the admin email.
+- **Admin panel says "Email sign-in is switched off"**: enable Email/Password under Authentication › Sign-in method.
+- **"There is no room …" on a second device**: the device that made the room was probably still in test mode. Reload the page on both devices; neither should show the red test-mode label, then create a new room.
 - **Testing online on one computer**: online mode remembers one player per browser, so extra tabs in the same browser are the same player. Use different devices, or a private window plus a second browser.
