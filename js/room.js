@@ -10,8 +10,16 @@
 //   rooms/{code}/secret       full state incl. all hands - only the host can read it
 //   rooms/{code}/actions/{id} moves sent by players, applied in order by the host
 //   rooms/{code}/notices/{u}  "that move isn't allowed" messages for one player
+//   rooms/{code}/chat/{id}    chat bubbles, stickers and typed messages
+//   roomIndex/{code}          when someone was last connected (rooms expire)
+//   settings, chatPresets, stickers   set from the admin panel
 
-import { createGame, applyAction, publicView } from './engine.js';
+import { createGame, applyAction, publicView, sortHand } from './engine.js?v=6';
+
+export const DEFAULT_SETTINGS = { dealStyle: 'random', shuffles: 3, allowCustomText: true, roomTtlMin: 30 };
+export const withDefaults = (s) => ({ ...DEFAULT_SETTINGS, ...(s || {}) });
+const HEARTBEAT_MS = 2 * 60 * 1000;
+const MIN_TTL_MIN = 15; // the database rules refuse to delete rooms younger than this
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -35,6 +43,29 @@ export async function createRoom(net, { name, teamSize = 3, targetScore = 100, i
   throw new Error('Could not create a room. Please try again.');
 }
 
+// Rooms nobody has been connected to for a while are deleted by whichever
+// device opens Teri next (there's no server of our own to do it).
+export async function sweepRooms(net, ttlMin = DEFAULT_SETTINGS.roomTtlMin) {
+  const cutoff = net.now() - Math.max(MIN_TTL_MIN, Number(ttlMin) || DEFAULT_SETTINGS.roomTtlMin) * 60000;
+  let stale = null;
+  try {
+    stale = await net.queryOnce('roomIndex', { endAtValue: cutoff, limit: 25 });
+  } catch (err) {
+    console.warn('room sweep', err);
+    return 0;
+  }
+  let removed = 0;
+  for (const code of Object.keys(stale || {})) {
+    try {
+      await net.update('', { [`rooms/${code}`]: null, [`roomIndex/${code}`]: null, [`lobbies/${code}`]: null });
+      removed++;
+    } catch (err) {
+      console.warn('room sweep', code, err);
+    }
+  }
+  return removed;
+}
+
 export function watchLobbies(net, cb) {
   return net.subscribe('lobbies', (val) => {
     const now = net.now();
@@ -55,7 +86,10 @@ export class Room {
     this.players = {};
     this.state = null;
     this.hand = [];
+    this.handDealt = [];
     this.history = [];
+    this.chat = [];
+    this.settings = withDefaults(null);
     this.connected = true;
     this.host = null;
     this.unsubs = [];
@@ -88,10 +122,25 @@ export class Room {
       if (ok) {
         this.net.onDisconnectSet(`${me}/online`, false);
         this.net.set(`${me}/online`, true);
+        this.heartbeat();
       }
       this.emit();
     }));
-    sub(`${this.base}/meta`, (m) => { this.meta = m; this.syncHost(); this.emit(); });
+    // Tell the room index we're still here, so the room isn't cleaned up.
+    this.heartbeat();
+    this.beat = setInterval(() => this.heartbeat(), HEARTBEAT_MS);
+    sub(`${this.base}/meta`, (m) => {
+      const hadMeta = !!this.meta;
+      this.meta = m;
+      if (!m && hadMeta) return this.emit('closed');
+      this.syncHost();
+      this.emit();
+    });
+    sub('settings', (s) => { this.settings = withDefaults(s); this.emit(); });
+    this.unsubs.push(this.net.subscribeLast(`${this.base}/chat`, 40, (val) => {
+      this.chat = Object.entries(val || {}).map(([id, m]) => ({ id, ...m })).sort((a, b) => (a.id < b.id ? -1 : 1));
+      this.emit('chat');
+    }));
     sub(`${this.base}/players`, (p) => { this.players = p || {}; this.emit(); });
     sub(`${this.base}/public`, (p) => {
       if (!p || !p.state) this.state = null;
@@ -100,7 +149,8 @@ export class Room {
     });
     sub(`${this.base}/history`, (h) => { this.history = h ? JSON.parse(h) : []; this.emit(); });
     sub(`${this.base}/hands/${this.uid}`, (h) => {
-      this.hand = h && h.cards ? h.cards.split(',') : [];
+      this.handDealt = h && h.cards ? h.cards.split(',') : []; // in the order they were dealt
+      this.hand = sortHand(this.handDealt);
       this.emit();
     });
     sub(`${this.base}/notices/${this.uid}`, (n) => {
@@ -125,6 +175,19 @@ export class Room {
 
   send(action) {
     return this.net.push(`${this.base}/actions`, { uid: this.uid, a: JSON.stringify(action), t: this.net.now() });
+  }
+
+  heartbeat() {
+    if (this.closed) return;
+    this.net.set(`roomIndex/${this.code}`, this.net.now()).catch(() => {});
+  }
+
+  // kind: 'p' quick message, 's' sticker, 'x' typed text
+  sendChat({ kind, text, sticker }) {
+    const msg = { u: this.uid, n: String(this.name || 'Player').slice(0, 20), k: kind, t: this.net.now() };
+    if (text) msg.x = String(text).replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (sticker) msg.s = String(sticker).slice(0, 40);
+    return this.net.push(`${this.base}/chat`, msg);
   }
 
   takeOverHost() {
@@ -152,6 +215,7 @@ export class Room {
 
   close() {
     this.closed = true;
+    clearInterval(this.beat);
     if (this.host) this.host.stop();
     this.host = null;
     this.unsubs.forEach((u) => u && u());
@@ -204,7 +268,10 @@ class HostController {
     try { action = JSON.parse(val.a); } catch { /* ignore */ }
     const actor = { uid: val.uid, isHost: val.uid === this.net.uid };
     const result = action
-      ? applyAction(this.state, actor, action, { isOnline: (u) => this.room.isOnline(u) })
+      ? applyAction(this.state, actor, action, {
+        isOnline: (u) => this.room.isOnline(u),
+        deal: { style: this.room.settings.dealStyle, shuffles: this.room.settings.shuffles },
+      })
       : { state: this.state, error: 'That move could not be read.' };
     const updates = { [`${this.base}/actions/${key}`]: null };
     if (result.error) {

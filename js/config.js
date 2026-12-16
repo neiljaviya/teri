@@ -22,3 +22,7 @@ export const firebaseConfig = {
   messagingSenderId: "739256478543",
   appId: "1:739256478543:web:6d7eed15ff7e99b203f33a"
 };
+
+// The one account allowed into the admin panel (?admin). It must match the
+// email written in database.rules.json, which is what actually enforces it.
+export const adminEmail = 'neiljaviya4@gmail.com';

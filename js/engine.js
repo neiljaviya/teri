@@ -16,6 +16,8 @@ export const TARGET_SUM = 26; // bidding team needs N, the other team needs 26 -
 export const RACE_TARGET = 13; // nobody bid: first team to 13
 export const CHALLENGE_MULTIPLIER = 4;
 export const TEAM_NAMES = ['Team A', 'Team B'];
+export const BUNCHES = [9, 8, 8]; // real-life deal: everyone gets 9, then 8, then 8
+export const DEFAULT_SHUFFLES = 3;
 
 export const suitOf = (card) => card.slice(-1);
 export const rankOf = (card) => card.slice(0, -1);
@@ -93,6 +95,68 @@ export function buildDeck(players, rng) {
   return deck;
 }
 
+// ---------------------------------------------------------------- real-life shuffling
+
+// One riffle shuffle (the Gilbert-Shannon-Reeds model of how people riffle):
+// cut the pack roughly in half, then let cards drop from either half with
+// odds proportional to how many are left in it.
+export function riffle(deck, rng) {
+  let cut = 0;
+  for (let i = 0; i < deck.length; i++) cut += rng.int(2);
+  const left = deck.slice(0, cut);
+  const right = deck.slice(cut);
+  const out = [];
+  let l = 0;
+  let r = 0;
+  while (l < left.length || r < right.length) {
+    const ln = left.length - l;
+    const rn = right.length - r;
+    if (rng.int(ln + rn) < ln) out.push(left[l++]);
+    else out.push(right[r++]);
+  }
+  return out;
+}
+
+// A single cut somewhere in the middle third of the pack.
+export function cutDeck(deck, rng) {
+  const n = deck.length;
+  const k = Math.floor(n / 3) + rng.int(Math.max(1, Math.floor(n / 3)));
+  return deck.slice(k).concat(deck.slice(0, k));
+}
+
+// "A few hand shuffles": some riffles, then a cut.
+export function handShuffle(deck, times, rng) {
+  let d = deck;
+  for (let i = 0; i < times; i++) d = riffle(d, rng);
+  return cutDeck(d, rng);
+}
+
+// Deal from the top of the pack starting with firstSeat.
+// 'random': one card at a time. 'real': bunches of 9, 8 and 8.
+export function dealCards(deck, players, firstSeat, style) {
+  const hands = Array.from({ length: players }, () => []);
+  if (style === 'real') {
+    let p = 0;
+    for (const size of BUNCHES) {
+      for (let k = 0; k < players; k++) {
+        hands[(firstSeat + k) % players].push(...deck.slice(p, p + size));
+        p += size;
+      }
+    }
+  } else {
+    deck.forEach((card, i) => hands[(firstSeat + i) % players].push(card));
+  }
+  return hands;
+}
+
+// At the end of a round the cards are gathered like at a real table: each
+// team's pile of tricks and every unplayed hand (still sorted, as people hold
+// them) are picked up in random order and stacked into one pack.
+export function gatherPack(piles, hands, rng) {
+  const stacks = [...piles.filter((p) => p.length), ...hands.filter((h) => h.length).map(sortHand)];
+  return shuffle(stacks, rng).flat();
+}
+
 // ---------------------------------------------------------------- tricks
 
 export function trickWinner(plays, trump) {
@@ -149,11 +213,17 @@ export function createGame({ teamSize = 3, targetScore = 100 } = {}) {
     history: [],
     log: [],
     logSeq: 0,
+    dealStyle: 'random',
+    shuffles: DEFAULT_SHUFFLES,
+    fresh: true, // this round was dealt from a freshly shuffled pack
+    piles: [[], []], // each team's won tricks, in the order they were picked up (secret)
+    collectors: [-1, -1], // who gathers each team's tricks
+    pack: null, // the gathered pack waiting for the next deal (secret)
   };
 }
 
 export function publicView(state) {
-  const { hands, history, ...rest } = state;
+  const { hands, history, piles, pack, ...rest } = state;
   return { ...rest, handCounts: hands.map((h) => h.length) };
 }
 
@@ -178,22 +248,34 @@ function log(s, text, kind = 'info') {
 
 const cleanName = (name) => String(name || '').replace(/\s+/g, ' ').trim().slice(0, 20) || 'Player';
 
-function startRound(s, rng) {
+// deal: { style: 'random' | 'real', shuffles: 1-7 } from the admin settings.
+function startRound(s, rng, deal = {}) {
   const n = seatCount(s);
   if (s.round > 0) s.firstSeat = (s.firstSeat + 1) % n;
   s.round += 1;
-  const deck = shuffle(buildDeck(n, rng), rng);
-  const hands = Array.from({ length: n }, () => []);
-  deck.forEach((card, i) => hands[(s.firstSeat + i) % n].push(card)); // dealt one at a time
-  s.hands = hands.map(sortHand);
+  const style = deal.style === 'real' ? 'real' : 'random';
+  const shuffles = Math.min(7, Math.max(1, Math.round(Number(deal.shuffles) || DEFAULT_SHUFFLES)));
+  let deck;
+  let fresh = true;
+  if (style === 'real' && Array.isArray(s.pack) && s.pack.length === n * HAND_SIZE) {
+    deck = handShuffle(s.pack, shuffles, rng); // last round's cards, gathered and hand-shuffled
+    fresh = false;
+  } else {
+    deck = shuffle(buildDeck(n, rng), rng); // a fresh, perfectly shuffled pack
+  }
+  s.hands = dealCards(deck, n, s.firstSeat, style); // kept in dealt order; screens sort them
   Object.assign(s, {
     bids: [], highBid: null, passes: 0, trump: null, trumpSeat: -1, declarerTeam: -1,
     targets: [0, 0], tricksWon: [0, 0], trickNo: 0, trick: [], leadSuit: null, lastTrick: null,
     challenge: null, challengeOpen: false, spectators: [], result: null,
+    dealStyle: style, shuffles, fresh, piles: [[], []], collectors: [-1, -1], pack: null,
   });
   s.phase = 'bidding';
   s.turn = (s.firstSeat + 1) % n;
-  log(s, `Round ${s.round}. ${nameOf(s, s.firstSeat)} got the first card, so bidding starts with ${nameOf(s, s.turn)}.`);
+  const how = style === 'real'
+    ? `Dealt in bunches of ${BUNCHES.join(', ')}${fresh ? ' from a fresh pack' : ` after ${shuffles} hand shuffle${shuffles === 1 ? '' : 's'}`}.`
+    : 'Shuffled and dealt one card at a time.';
+  log(s, `Round ${s.round}. ${how} ${nameOf(s, s.firstSeat)} got the first card, so bidding starts with ${nameOf(s, s.turn)}.`, 'deal');
 }
 
 function beginPlay(s) {
@@ -217,10 +299,14 @@ function updateSpectators(s) {
   return added;
 }
 
-function resolveTrick(s) {
+function resolveTrick(s, rng) {
   const plays = s.trick;
   const win = trickWinner(plays, s.trump);
   const team = teamOf(win.seat);
+  // The trick is swept up in no particular order and added to the team's pile,
+  // which one player (the first to win a trick for that team) looks after.
+  if (s.collectors[team] < 0) s.collectors[team] = win.seat;
+  s.piles[team].push(...shuffle(plays.map((p) => p.card), rng));
   s.tricksWon[team] += 1;
   s.trickNo += 1;
   s.lastTrick = { no: s.trickNo, plays, winner: win.seat, leadSuit: s.leadSuit };
@@ -229,7 +315,7 @@ function resolveTrick(s) {
   s.challengeOpen = false;
   log(s, `${nameOf(s, win.seat)} won trick ${s.trickNo} with ${cardLabel(win.card)}.`, 'trick');
 
-  if (s.tricksWon[team] >= s.targets[team]) return endRound(s, team);
+  if (s.tricksWon[team] >= s.targets[team]) return endRound(s, team, rng);
 
   updateSpectators(s);
   const active = activeSeats(s);
@@ -241,16 +327,18 @@ function resolveTrick(s) {
     s.tricksWon[t] += remaining;
     s.trickNo += remaining;
     log(s, `${TEAM_NAMES[1 - t]} has no trumps left, so ${TEAM_NAMES[t]} takes the last ${remaining} trick${remaining === 1 ? '' : 's'}.`, 'trick');
-    return endRound(s, t);
+    return endRound(s, t, rng);
   }
   if (active.every((i) => s.hands[i].length === 0)) {
     // Unreachable in practice (targets add up to 26 over 25 tricks); kept as a guard.
-    return endRound(s, s.tricksWon[0] >= s.targets[0] ? 0 : 1);
+    return endRound(s, s.tricksWon[0] >= s.targets[0] ? 0 : 1, rng);
   }
   s.turn = s.spectators.includes(win.seat) ? nextActive(s, win.seat) : win.seat;
 }
 
-function endRound(s, winTeam) {
+function endRound(s, winTeam, rng) {
+  // Pick the cards up for next round's real-life deal.
+  s.pack = gatherPack(s.piles, s.hands, rng);
   const loseTeam = 1 - winTeam;
   const mult = s.challenge ? CHALLENGE_MULTIPLIER : 1;
   const points = s.targets[loseTeam] * mult;
@@ -357,14 +445,15 @@ export function applyAction(state, actor, action, ctx = {}) {
       s.history = [];
       s.round = 0;
       s.firstSeat = rng.int(n);
+      s.pack = null; // new game, new pack
       log(s, `New game: ${n} players, first team to ${s.settings.targetScore} points loses.`);
-      startRound(s, rng);
+      startRound(s, rng, ctx.deal);
       break;
     }
     case 'next': {
       if ((e = needHost())) return fail(e);
       if (s.phase !== 'roundOver') return fail('The round is not over yet.');
-      startRound(s, rng);
+      startRound(s, rng, ctx.deal);
       break;
     }
     case 'toLobby': {
@@ -454,7 +543,7 @@ export function applyAction(state, actor, action, ctx = {}) {
       s.trick.push({ seat, card });
       if (s.trick.length === 1) s.leadSuit = suitOf(card);
       s.challengeOpen = s.trickNo === 0 && s.trick.length === 1 && s.declarerTeam >= 0 && !s.challenge;
-      if (s.trick.length === activeSeats(s).length) resolveTrick(s);
+      if (s.trick.length === activeSeats(s).length) resolveTrick(s, rng);
       else s.turn = nextActive(s, seat);
       break;
     }

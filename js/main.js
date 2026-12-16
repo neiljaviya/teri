@@ -1,10 +1,12 @@
-import { firebaseConfig } from './config.js';
-import { createLocalNet } from './net/local.js';
-import { Room, createRoom, watchLobbies, normalizeCode } from './room.js';
+// Every import carries the release number so a device never mixes old and new files.
+import { createLocalNet } from './net/local.js?v=6';
+import { Room, createRoom, watchLobbies, normalizeCode, sweepRooms, withDefaults } from './room.js?v=6';
+import { BUILTIN_PRESETS } from './admin.js?v=6';
 import {
   SUITS, SUIT_SYMBOL as SYM, SUIT_NAME, suitOf, rankOf, teamOf, legalCards, cardLabel,
   MIN_BID, MAX_BID, TARGET_SUM, RACE_TARGET, TEAM_NAMES, CHALLENGE_MULTIPLIER,
-} from './engine.js';
+  BUNCHES,
+} from './engine.js?v=6';
 
 // ------------------------------------------------------------------ helpers
 
@@ -16,6 +18,8 @@ const teamCls = (t) => (t === 0 ? 'team-a' : 'team-b');
 const sym = (s) => `<span class="ss-${s}">${SYM[s]}</span>`;
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const HOLD_MS = 1500;
+const SAY_MS = 4200;
+const CHAT_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.2 3.6c-.5.4-1.3.1-1.3-.6V16A2.5 2.5 0 0 1 4 13.5z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>';
 const EASE = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
 
 export const THEMES = [
@@ -61,6 +65,15 @@ const ui = {
   dockKind: '',
   centerKind: '',
   theme: themeIds.includes(storedTheme) ? storedTheme : 'ajrakh',
+  settings: withDefaults(null),
+  presets: [],
+  stickers: [],
+  chatData: false,
+  chatTab: 'quick',
+  chatReady: false,
+  chatSeen: new Set(),
+  unread: 0,
+  lastSend: 0,
   fourColor: localStorage.getItem('teri-4c') === '1',
 };
 
@@ -110,8 +123,11 @@ function enter(el, from = { opacity: 0, transform: 'translateY(10px) scale(0.98)
 
 // Swap screens with a cross-fade where the browser supports view transitions.
 function swap(fn) {
-  if (document.startViewTransition && !reduced() && document.visibilityState === 'visible') document.startViewTransition(fn);
-  else fn();
+  if (!document.startViewTransition || reduced() || document.visibilityState !== 'visible') return fn();
+  const vt = document.startViewTransition(fn);
+  // A transition can be cut short (rotating the device, say); the page still updates.
+  vt.ready.catch(() => {});
+  vt.finished.catch(() => {});
 }
 
 function toast(text, kind = 'info') {
@@ -172,7 +188,7 @@ function setTheme(id, origin) {
       { duration: 700, easing: 'cubic-bezier(0.3, 0.7, 0.2, 1)', pseudoElement: '::view-transition-new(root)' },
     );
   }).catch(() => {});
-  vt.finished.finally(() => root.classList.remove('vt-style'));
+  vt.finished.catch(() => {}).finally(() => root.classList.remove('vt-style'));
 }
 
 function styleTiles() {
@@ -185,13 +201,28 @@ function styleTiles() {
 
 // ------------------------------------------------------------------ boot
 
+// The Firebase settings are fetched fresh on every load, so a change to
+// js/config.js reaches every device straight away instead of after the cache expires.
+async function loadConfig() {
+  try {
+    const mod = await import(`./config.js?t=${Date.now()}`);
+    return { config: mod.firebaseConfig || null, adminEmail: String(mod.adminEmail || '') };
+  } catch (err) {
+    if (err instanceof SyntaxError) throw new Error(`js/config.js has a typo: ${err.message}`);
+    return { config: null, adminEmail: '' }; // no config.js at all: local test mode
+  }
+}
+
 async function boot() {
   applyTheme(ui.theme);
   document.body.classList.toggle('four-color', ui.fourColor);
+  let loaded;
   try {
-    if (firebaseConfig) {
-      const { createFirebaseNet } = await import('./net/firebase.js');
-      ui.net = await createFirebaseNet(firebaseConfig);
+    loaded = await loadConfig();
+    if (loaded.config) {
+      const { createFirebaseNet } = await import('./net/firebase.js?v=6');
+      ui.net = await createFirebaseNet(loaded.config);
+      ui.project = loaded.config.projectId || '';
     } else {
       ui.net = createLocalNet();
     }
@@ -201,7 +232,18 @@ async function boot() {
     ui.error = friendlyError(err);
     return render();
   }
-  const code = normalizeCode(new URLSearchParams(location.search).get('room'));
+  const params = new URLSearchParams(location.search);
+  if (params.has('admin')) {
+    ui.screen = 'admin';
+    const { mountAdmin } = await import('./admin.js?v=6');
+    return mountAdmin($('#app'), { config: loaded.config, adminEmail: loaded.adminEmail || 'test mode', playerNet: ui.net, toast });
+  }
+  // Admin settings, and a sweep of rooms everyone has walked away from.
+  let swept = false;
+  const sweep = () => { if (!swept) { swept = true; sweepRooms(ui.net, ui.settings.roomTtlMin); } };
+  ui.net.subscribe('settings', (s) => { ui.settings = withDefaults(s); sweep(); render(); }, () => sweep());
+  setTimeout(sweep, 5000);
+  const code = normalizeCode(params.get('room'));
   ui.joinCode = code;
   goHome();
   if (code && ui.name) joinRoom(code);
@@ -250,19 +292,47 @@ async function joinRoom(code) {
     await room.join(ui.name);
     Object.assign(ui, {
       room, shownTrick: null, lastLogId: null, resultShown: '', hold: null, selected: null,
+      chatReady: false, chatSeen: new Set(), unread: 0,
       pending: false, handRound: null, dockKind: '', centerKind: '', flyFrom: null,
     });
     numPrev.clear();
     history.replaceState(null, '', `?room=${code}`);
     localStorage.setItem('teri-last-room', code);
     ui.busy = false;
+    ensureChatData();
     swap(() => { ui.screen = 'room'; resetCache(); render(); });
   } catch (err) {
     room.close();
     ui.busy = false;
-    toast(friendlyError(err), 'error');
+    toast(/no room/.test(err.message) ? missingRoomText(code) : friendlyError(err), 'error');
     render();
   }
+}
+
+function missingRoomText(code) {
+  return ui.net.mode === 'local'
+    ? `Room ${code} isn't on this device. This copy of Teri is in test mode, so it only sees rooms made in other tabs here.`
+    : `There is no room ${code}. Check the code with whoever made it, and ask them to reload the page.`;
+}
+
+function modeNote() {
+  return ui.net.mode === 'local'
+    ? 'Test mode: rooms only work between tabs on this device. Add your Firebase settings to js/config.js to play online.'
+    : `Online through Firebase project ${esc(ui.project || 'unknown')}.`;
+}
+
+// Quick messages and stickers come from the admin panel; loaded once per visit.
+function ensureChatData() {
+  if (ui.chatData) return;
+  ui.chatData = true;
+  ui.net.subscribe('chatPresets', (v) => {
+    ui.presets = Object.values(v || {}).sort((a, b) => (a.order || 0) - (b.order || 0)).map((p) => p.text);
+    render();
+  }, () => {});
+  ui.net.subscribe('stickers', (v) => {
+    ui.stickers = Object.entries(v || {}).map(([id, s]) => ({ id, ...s })).sort((a, b) => (a.order || 0) - (b.order || 0));
+    render();
+  }, () => {});
 }
 
 async function createAndJoin() {
@@ -287,9 +357,27 @@ async function createAndJoin() {
 function onRoomChange(kind) {
   const room = ui.room;
   if (!room) return;
+  if (kind === 'closed') {
+    toast(`Room ${room.code} has closed.`);
+    return goHome();
+  }
   if (kind === 'notice') {
     toast(room.notice, 'error');
     releasePending();
+  }
+  if (kind === 'chat') {
+    // The first batch is history: show only messages that arrive from now on.
+    const fresh = room.chat.filter((m) => !ui.chatSeen.has(m.id));
+    fresh.forEach((m) => ui.chatSeen.add(m.id));
+    if (ui.chatReady) {
+      for (const m of fresh) {
+        if (m.u !== room.uid && ui.sheet !== 'chat') ui.unread++;
+      }
+      render();
+      fresh.forEach((m) => fxSay(m));
+      return;
+    }
+    ui.chatReady = true;
   }
   const st = room.state;
   const fx = [];
@@ -303,7 +391,9 @@ function onRoomChange(kind) {
       ui.shownTrick = trickKey;
       if (st.lastTrick) {
         ui.hold = { ...st.lastTrick, round: st.round };
-        fx.push(() => fxTrickWon(ui.hold.winner));
+        const t = teamOf(ui.hold.winner);
+        const to = st.dealStyle === 'real' && st.collectors && st.collectors[t] >= 0 ? st.collectors[t] : ui.hold.winner;
+        fx.push(() => fxTrickWon(to));
         clearTimeout(ui.holdTimer);
         ui.holdTimer = setTimeout(() => { ui.hold = null; render(); }, HOLD_MS);
       } else ui.hold = null;
@@ -338,6 +428,46 @@ function fxTrickWon(seat) {
   plus.textContent = '+1';
   el.appendChild(plus);
   plus.addEventListener('animationend', () => plus.remove(), { once: true });
+}
+
+function chatContent(m, { small = false } = {}) {
+  if (m.k === 's') {
+    const s = ui.stickers.find((x) => x.id === m.s);
+    return s ? `<img src="${s.data}" alt="${esc(s.name || 'Sticker')}"${small ? ' class="mini-sticker"' : ''}>` : '<span class="dim">(sticker)</span>';
+  }
+  return esc(m.x || '');
+}
+
+function fxSay(m) {
+  const room = ui.room;
+  const st = room && room.state;
+  if (!st) return;
+  const seat = st.seats.indexOf(m.u);
+  const el = seat >= 0 && $(`#seats .seat[data-seat="${seat}"]`);
+  if (!el) {
+    toast(m.k === 's' ? `${m.n} sent a sticker` : `${m.n}: ${m.x}`);
+    return;
+  }
+  el.querySelectorAll('.say').forEach((x) => x.remove());
+  // Keep bubbles on screen: below seats near the top, tucked in at the sides.
+  const x = parseFloat(el.style.left) || 50;
+  const y = parseFloat(el.style.top) || 50;
+  const say = document.createElement('div');
+  say.className = `say${m.k === 's' ? ' sticker' : ''}${y < 35 ? ' below' : ''}${x > 72 ? ' edge-r' : x < 28 ? ' edge-l' : ''}`;
+  say.innerHTML = chatContent(m);
+  say.setAttribute('role', 'status');
+  el.appendChild(say);
+  setTimeout(() => say.classList.add('out'), SAY_MS);
+  setTimeout(() => say.remove(), SAY_MS + 400);
+}
+
+function sendChat(payload) {
+  const room = ui.room;
+  if (!room) return;
+  const now = Date.now();
+  if (now - ui.lastSend < 1200) return toast('Slow down a little', 'error');
+  ui.lastSend = now;
+  room.sendChat(payload).catch((err) => toast(friendlyError(err), 'error'));
 }
 
 function fxChallenge() {
@@ -430,6 +560,10 @@ function onClick(e) {
     case 'theme': return setTheme(t.dataset.id, t);
     case 'rules': return openSheet('rules');
     case 'menu': return openSheet('menu');
+    case 'chat': ui.unread = 0; return openSheet('chat');
+    case 'chat-tab': ui.chatTab = t.dataset.tab; return render();
+    case 'say': closeSheet(); return sendChat({ kind: 'p', text: t.dataset.text });
+    case 'sticker': closeSheet(); return sendChat({ kind: 's', sticker: t.dataset.id });
     case 'styles': return openSheet('styles');
     case 'scores': return openSheet('scores');
     case 'last-trick': return openSheet('last');
@@ -487,6 +621,17 @@ function onClick(e) {
   }
 }
 
+document.addEventListener('submit', (e) => {
+  if (e.target.id !== 'chat-form') return;
+  e.preventDefault();
+  const input = $('#chat-text');
+  const text = input.value.replace(/\s+/g, ' ').trim();
+  if (!text) return;
+  input.value = '';
+  closeSheet();
+  sendChat({ kind: 'x', text });
+});
+
 function onInput(e) {
   if (e.target.id === 'name') ui.name = e.target.value;
   if (e.target.id === 'code') {
@@ -524,7 +669,7 @@ function canPlayNow() {
 
 function render() {
   const app = $('#app');
-  if (ui.screen === 'boot') return;
+  if (ui.screen === 'boot' || ui.screen === 'admin') return;
   if (ui.screen === 'error') return renderError(app);
   if (ui.screen === 'home') renderHome(app);
   else renderRoom(app);
@@ -550,6 +695,7 @@ function renderHome(app) {
         <div class="fan" aria-hidden="true">${FAN.map((c, i) => cardHTML(c, { attrs: `style="--i:${i - 2}"` })).join('')}</div>
         <h1>Teri</h1>
         <p class="tag">The Gujarati team card game. Two teams of three or four, 25 tricks a round, and the first team to 100 loses.</p>
+        ${ui.net.mode === 'local' ? '<p class="mode-pill">Test mode: this device only</p>' : ''}
       </header>
 
       <section class="panel">
@@ -583,7 +729,8 @@ function renderHome(app) {
 
       <footer class="home-foot">
         <button class="link" data-act="rules">How to play</button>
-        ${ui.net.mode === 'local' ? '<p class="mode">Local test mode: every browser tab is a separate player on this device. Add your Firebase settings to <code>js/config.js</code> to play online.</p>' : ''}
+        <p class="mode">${modeNote()}</p>
+        <a class="link admin-link" href="?admin">Admin</a>
       </footer>
     </main>`;
     renderOpenGames();
@@ -633,10 +780,23 @@ function renderRoom(app) {
   const me = room.mySeat;
   const n = st.seats.length;
   const bottom = me >= 0 ? me : 0;
+  // Seats sit on the table's rim. When a style tilts the table back in 3D,
+  // the same perspective is applied to the seats so they stay on the edge.
+  const tableEl = $('#table');
+  const cs = getComputedStyle(tableEl);
+  const tilt = (parseFloat(cs.getPropertyValue('--tilt')) || 0) * (Math.PI / 180);
+  const persp = parseFloat(cs.getPropertyValue('--persp')) || 900;
+  const TW = tableEl.clientWidth || 1;
+  const TH = tableEl.clientHeight || 1;
   const pos = (i, r = 1) => {
     const k = (i - bottom + n) % n;
     const a = Math.PI / 2 + (k * 2 * Math.PI) / n;
-    return { x: 50 + 41 * r * Math.cos(a), y: 50 + 39 * r * Math.sin(a) };
+    const x = 41 * r * Math.cos(a);
+    const y = 39 * r * Math.sin(a);
+    if (!tilt) return { x: 50 + x, y: 50 + y, s: 1 };
+    const py = (y / 100) * TH;
+    const s = persp / (persp - py * Math.sin(tilt));
+    return { x: 50 + x * s, y: 50 + ((py * Math.cos(tilt) * s) / TH) * 100, s };
   };
 
   renderTopbar(room, st);
@@ -664,6 +824,7 @@ function renderTopbar(room, st) {
   if (setHTML($('#topbar'), `
     <button class="code" data-act="share" aria-label="Share room code ${room.code}"><small>Room</small>${room.code}</button>
     <div class="scores">${chip(0)}${chip(1)}</div>
+    <button class="chat-btn" data-act="chat" aria-label="Chat${ui.unread ? `, ${ui.unread} new` : ''}">${CHAT_ICON}${ui.unread ? `<span class="badge">${ui.unread > 9 ? '9+' : ui.unread}</span>` : ''}</button>
     <button class="menu-btn" data-act="menu" aria-label="Menu"><span></span><span></span><span></span></button>`)) tweenNumbers($('#topbar'));
 }
 
@@ -734,6 +895,7 @@ function renderSeats(room, st, pos) {
     const p = pos(i);
     el.style.left = `${p.x}%`;
     el.style.top = `${p.y}%`;
+    el.style.setProperty('--ds', p.s.toFixed(3));
     const team = teamCls(teamOf(i));
     const clickable = lobby && !uid;
     if (clickable) {
@@ -773,7 +935,10 @@ function renderSeats(room, st, pos) {
     setHTML(bubbles, bubble);
 
     const count = !lobby && st.handCounts ? `<span class="cnt" aria-label="${st.handCounts[i]} cards">${st.handCounts[i]}</span>` : '';
-    setHTML(avatar, `${esc(name.slice(0, 1).toUpperCase())}${count}`);
+    const t = teamOf(i);
+    const pile = !lobby && st.dealStyle === 'real' && st.collectors && st.collectors[t] === i && st.tricksWon[t] > 0
+      ? `<span class="pile" aria-label="${TEAM_NAMES[t]} has ${st.tricksWon[t]} tricks">${st.tricksWon[t]}</span>` : '';
+    setHTML(avatar, `${esc(name.slice(0, 1).toUpperCase())}${count}${pile}`);
 
     const tags = [];
     if (lobby && room.meta && room.meta.hostUid === uid) tags.push('host');
@@ -789,13 +954,13 @@ function renderCenter(room, st) {
   let wm = '';
   let kind = st.phase;
   if (st.phase === 'lobby') {
-    html = `<div class="lobby-center"><p>Room code</p><button class="big-code" data-act="share">${room.code}</button><p class="hint">Tap to share the invite link</p></div>`;
+    html = `<div class="lobby-center"><p>Room code</p><button class="big-code" data-act="share">${room.code}</button><p class="hint">Tap to share the invite link</p>${ui.net.mode === 'local' ? '<p class="mode-pill">Test mode: this device only</p>' : ''}</div>`;
   } else if (st.phase === 'bidding') {
     const hb = st.highBid;
     kind = hb ? `bid-${hb.n}` : 'bid-none';
     html = hb
       ? `<div class="bid-center"><p>Highest bid</p><b>${hb.n}${sym(hb.suit)}</b><p>${esc(st.names[hb.seat])}, ${TEAM_NAMES[teamOf(hb.seat)]}</p></div>`
-      : `<div class="bid-center"><p>No bids yet</p><b class="dim">${MIN_BID}+</b><p>${esc(st.names[st.firstSeat])} got the first card</p></div>`;
+      : `<div class="bid-center"><p>No bids yet</p><b class="dim">${MIN_BID}+</b><p>${esc(st.names[st.firstSeat])} got the first card</p>${st.dealStyle === 'real' ? `<p class="deal-note">Dealt ${BUNCHES.join(', ')}${st.fresh ? ' from a fresh pack' : ` after ${st.shuffles} shuffle${st.shuffles === 1 ? '' : 's'}`}</p>` : ''}</div>`;
   } else if (st.phase === 'chooseTrump') {
     html = `<div class="bid-center"><p>Nobody bid</p><b class="dim">${RACE_TARGET}</b><p>${esc(st.names[st.firstSeat])} picks trump</p></div>`;
   } else if (st.trump) {
@@ -829,7 +994,8 @@ function renderTrick(room, st, pos) {
   for (const el of [...box.children]) {
     if (want.has(el.dataset.key) || el.classList.contains('leaving')) continue;
     // Sweep finished cards toward whoever won them.
-    const w = Number(el.dataset.winner);
+    let w = Number(el.dataset.winner);
+    if (w >= 0 && st.dealStyle === 'real' && st.collectors && st.collectors[teamOf(w)] >= 0) w = st.collectors[teamOf(w)];
     if (w >= 0) {
       const wp = pos(w);
       el.style.setProperty('--tx', `${((wp.x - Number(el.dataset.x)) / 100) * W}px`);
@@ -877,6 +1043,12 @@ function renderTrick(room, st, pos) {
   }
 }
 
+function dealText(s) {
+  return s.dealStyle === 'real'
+    ? `Real-life deal: bunches of ${BUNCHES.join(', ')}, with ${s.shuffles} hand shuffle${s.shuffles === 1 ? '' : 's'} between rounds.`
+    : 'Cards are shuffled and dealt one at a time.';
+}
+
 function suitCounts(hand) {
   const c = { S: 0, D: 0, C: 0, H: 0 };
   hand.forEach((x) => { c[suitOf(x)]++; });
@@ -904,10 +1076,11 @@ function renderDock(room, st) {
           <label class="check"><input type="checkbox" id="public-room" ${room.meta && room.meta.isPublic ? 'checked' : ''}> Open games list</label>
           <button class="btn small ghost" data-act="shuffle" ${seated < 2 ? 'disabled' : ''}>Shuffle seats</button>
         </div>
+        <p class="hint deal-hint">${dealText(room.settings)}</p>
         <button class="btn primary wide" data-act="start" ${full ? '' : 'disabled'}>${full ? 'Deal the cards' : `Waiting for ${st.seats.length - seated} more player${st.seats.length - seated === 1 ? '' : 's'}`}</button>
       </div>`;
     } else {
-      html = `<div class="prompt"><p>${me >= 0 ? 'Waiting for the host to deal.' : 'Tap an empty seat to sit down.'} Seats alternate teams: ${TEAM_NAMES[0]} and ${TEAM_NAMES[1]}.</p>${me >= 0 ? '<button class="btn small ghost" data-act="stand">Stand up</button>' : ''}</div>`;
+      html = `<div class="prompt"><p>${me >= 0 ? 'Waiting for the host to deal.' : 'Tap an empty seat to sit down.'} Seats alternate teams: ${TEAM_NAMES[0]} and ${TEAM_NAMES[1]}. ${dealText(room.settings)}</p>${me >= 0 ? '<button class="btn small ghost" data-act="stand">Stand up</button>' : ''}</div>`;
     }
   } else if (me < 0) {
     kind = 'watch';
@@ -1026,6 +1199,22 @@ function renderHand(room, st) {
 
   let dealIndex = 0;
   const added = [];
+  // When dealing, each card arrives in the order it was dealt: in three
+  // waves for a real-life deal (9, then 8, then 8), or one at a time.
+  const delays = new Map();
+  let maxDelay = 0;
+  if (dealing) {
+    const starts = [0, BUNCHES[0], BUNCHES[0] + BUNCHES[1]];
+    room.handDealt.forEach((c, i) => {
+      let ms = i * 18;
+      if (st.dealStyle === 'real') {
+        const b = i < starts[1] ? 0 : i < starts[2] ? 1 : 2;
+        ms = b * 560 + (i - starts[b]) * 26;
+      }
+      if (!delays.has(c)) delays.set(c, []);
+      delays.get(c).push(ms);
+    });
+  }
   SUITS.forEach((s) => {
     const rowEl = rowsEl.querySelector(`.suit-row[data-suit="${s}"]`);
     const cards = hand.filter((c) => suitOf(c) === s);
@@ -1053,8 +1242,10 @@ function renderHand(room, st) {
         holder.innerHTML = cardHTML(c, { tag: 'button', attrs: `data-act="card" data-card="${c}" aria-label="${cardName(c)}"` });
         el = holder.firstChild;
         if (dealing && !reduced()) {
-          el.style.setProperty('--d', dealIndex);
-          el.classList.add('dealt');
+          const list = delays.get(c);
+          const ms = list && list.length ? list.shift() : dealIndex * 18;
+          maxDelay = Math.max(maxDelay, ms);
+          el.style.setProperty('--delay', `${ms}ms`);
           added.push(el);
         }
       }
@@ -1073,7 +1264,7 @@ function renderHand(room, st) {
   if (dealing && added.length) {
     rowsEl.classList.add('deal');
     clearTimeout(ui.dealTimer);
-    ui.dealTimer = setTimeout(() => rowsEl.classList.remove('deal'), 650 + added.length * 16);
+    ui.dealTimer = setTimeout(() => rowsEl.classList.remove('deal'), maxDelay + 700);
   }
 
   // Selection lift.
@@ -1116,6 +1307,7 @@ function renderSheet() {
     case 'rules': body = rulesHTML(); break;
     case 'styles': body = `<h2>Table style</h2><p class="fine" style="margin:0 0 14px">Only changes how the game looks on your device.</p><div class="style-grid" role="group" aria-label="Table style">${styleTiles()}</div>`; break;
     case 'menu': body = room ? menuHTML(room, st) : ''; break;
+    case 'chat': body = room ? chatHTML(room) : ''; break;
     case 'scores': body = st ? scoresHTML(room, st) : ''; break;
     case 'last': body = st ? lastTrickHTML(st) : ''; break;
     case 'result': body = st && st.result ? resultHTML(room, st) : ''; break;
@@ -1126,12 +1318,22 @@ function renderSheet() {
     return setHTML(root, '');
   }
   const html = `<div class="sheet-back" data-act="close-sheet"></div>
-    <div class="sheet" role="dialog" aria-modal="true" data-sheet="${ui.sheet}">
+    <div class="sheet" role="dialog" aria-modal="true" data-sheet="${ui.sheet}" data-tab="${ui.sheet === 'chat' ? ui.chatTab : ''}">
       <button class="sheet-close" data-act="close-sheet" aria-label="Close">×</button>
       ${body}
     </div>`;
   if (cache.get(root) === html) return;
   const existing = root.querySelector('.sheet');
+  if (ui.sheet === 'chat' && existing && existing.dataset.sheet === 'chat' && existing.dataset.tab === ui.chatTab && room) {
+    setHTML(existing.querySelector('.chat-log'), chatLogHTML(room));
+    if (ui.chatTab !== 'write') {
+      const tmp = document.createElement('div');
+      tmp.innerHTML = html;
+      setHTML(existing.querySelector('.chat-body'), tmp.querySelector('.chat-body').innerHTML);
+    }
+    cache.set(root, html);
+    return;
+  }
   if (existing && existing.dataset.sheet === ui.sheet && !root.classList.contains('closing')) {
     // Same sheet, new content: update the inside without replaying the entrance.
     const tmp = document.createElement('div');
@@ -1141,6 +1343,38 @@ function renderSheet() {
     cache.set(root, html);
   } else setHTML(root, html);
   tweenNumbers(root);
+}
+
+function chatLogHTML(room) {
+  const recent = room.chat.slice(-12);
+  if (!recent.length) return '<p class="empty">No messages yet.</p>';
+  const st = room.state;
+  return recent.map((m) => {
+    const seat = st ? st.seats.indexOf(m.u) : -1;
+    return `<li><b class="${seat >= 0 ? teamCls(teamOf(seat)) : ''}">${m.u === room.uid ? 'You' : esc(m.n)}</b> ${chatContent(m, { small: true })}</li>`;
+  }).join('');
+}
+
+function chatHTML(room) {
+  const allow = room.settings.allowCustomText;
+  if (!allow && ui.chatTab === 'write') ui.chatTab = 'quick';
+  const tabs = [['quick', 'Quick'], ['stickers', 'Stickers'], ...(allow ? [['write', 'Write']] : [])];
+  const presets = ui.presets.length ? ui.presets : BUILTIN_PRESETS;
+  let body = '';
+  if (ui.chatTab === 'quick') {
+    body = `<div class="say-chips">${presets.map((p) => `<button class="chip" data-act="say" data-text="${esc(p)}">${esc(p)}</button>`).join('')}</div>`;
+  } else if (ui.chatTab === 'stickers') {
+    body = ui.stickers.length
+      ? `<div class="sticker-grid">${ui.stickers.map((s) => `<button data-act="sticker" data-id="${esc(s.id)}" aria-label="Send ${esc(s.name || 'sticker')}"><img src="${s.data}" alt=""></button>`).join('')}</div>`
+      : '<p class="empty">No stickers yet. The admin can add some.</p>';
+  } else {
+    body = `<form class="join-row chat-form" id="chat-form"><input id="chat-text" maxlength="80" placeholder="Say something" autocomplete="off" enterkeyhint="send" aria-label="Message"><button class="btn primary" type="submit">Send</button></form>`;
+  }
+  return `<h2>Chat</h2>
+    <div class="seg tabs" role="tablist">${tabs.map(([id, label]) => `<button role="tab" aria-selected="${ui.chatTab === id}" class="${ui.chatTab === id ? 'on' : ''}" data-act="chat-tab" data-tab="${id}">${label}</button>`).join('')}</div>
+    <div class="chat-body">${body}</div>
+    <h3>Recent</h3>
+    <ul class="chat-log">${chatLogHTML(room)}</ul>`;
 }
 
 function menuHTML(room, st) {
@@ -1157,7 +1391,7 @@ function menuHTML(room, st) {
       ${room.isHost && inGame ? '<button data-act="end-game">End game for everyone</button>' : ''}
       <button data-act="leave" class="danger-text">Leave room</button>
     </div>
-    <p class="fine">${room.isHost ? 'You are the host: the game runs through your device, so keep this screen open.' : `Host: ${esc((room.meta && room.meta.hostName) || 'unknown')}.`}${room.net.mode === 'local' ? ' Local test mode.' : ''}</p>`;
+    <p class="fine">${room.isHost ? 'You are the host: the game runs through your device, so keep this screen open.' : `Host: ${esc((room.meta && room.meta.hostName) || 'unknown')}.`}</p><p class="fine">${modeNote()}</p>`;
 }
 
 function scoresHTML(room, st) {
