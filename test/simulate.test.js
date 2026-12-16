@@ -3,9 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createGame, applyAction, seededRng, legalCards, teamOf, SUITS, MAX_BID, publicView } from '../js/engine.js';
 
+let DEAL = { style: 'random' };
 function act(s, seat, action, rng) {
   const uid = seat === 'host' ? 'u0' : `u${seat}`;
-  const r = applyAction(s, { uid, isHost: uid === 'u0' }, action, { rng });
+  const r = applyAction(s, { uid, isHost: uid === 'u0' }, action, { rng, deal: DEAL });
   if (r.error) throw new Error(`${uid} ${JSON.stringify(action)}: ${r.error}`);
   return r.state;
 }
@@ -84,6 +85,7 @@ function playGame(teamSize, seed) {
 test('random 6- and 8-player games always obey the rules', () => {
   const total = { rounds: 0, challenges: 0, raceRounds: 0, spectatorRounds: 0, sweeps: 0 };
   for (let seed = 1; seed <= 300; seed++) {
+    DEAL = seed % 3 === 0 ? { style: 'real', shuffles: 1 + (seed % 7) } : { style: 'random' };
     const st = playGame(seed % 2 ? 3 : 4, seed);
     for (const k in total) total[k] += st[k];
   }

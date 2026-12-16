@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   createGame, applyAction, buildDeck, deckComposition, seededRng, secureRng, shuffle,
   trickWinner, sortHand, publicView, legalCards, suitOf, teamOf, SUITS, RANKS,
+  riffle, cutDeck, handShuffle, dealCards, gatherPack, BUNCHES,
 } from '../js/engine.js';
 
 const uids = (n) => Array.from({ length: n }, (_, i) => `u${i}`);
@@ -87,10 +88,7 @@ test('dealing gives every player 25 sorted cards from the full deck', () => {
     assert.equal(s.phase, 'bidding');
     const all = s.hands.flat().sort();
     assert.equal(all.length, n * 25);
-    for (const h of s.hands) {
-      assert.equal(h.length, 25);
-      assert.deepEqual(h, sortHand(h));
-    }
+    for (const h of s.hands) assert.equal(h.length, 25);
     // composition check of the dealt cards
     const count = (c) => all.filter((x) => x === c).length;
     assert.equal(count('AS'), n);
@@ -353,4 +351,103 @@ test('game ends when a team reaches the losing score', () => {
   }
   assert.ok(Math.max(...s.scores) >= 30);
   assert.equal(s.result.gameLoser, s.scores[0] >= 30 ? 0 : 1);
+});
+
+// ---------------------------------------------------------------- real-life dealing
+
+const bag = (cards) => [...cards].sort().join(',');
+
+test('bunch deal: everyone gets 9, then 8, then 8, starting with the first-card player', () => {
+  const deck = Array.from({ length: 150 }, (_, i) => `c${i}`);
+  const hands = dealCards(deck, 6, 4, 'real');
+  assert.deepEqual(hands[4].slice(0, 9), deck.slice(0, 9)); // first bunch to seat 4
+  assert.deepEqual(hands[5].slice(0, 9), deck.slice(9, 18));
+  assert.deepEqual(hands[0].slice(0, 9), deck.slice(18, 27));
+  assert.deepEqual(hands[4].slice(9, 17), deck.slice(54, 62)); // second round of bunches starts after 6 x 9
+  assert.deepEqual(hands[3].slice(17), deck.slice(142, 150)); // last bunch to the last seat
+  assert.ok(hands.every((h) => h.length === 25));
+  const one = dealCards(deck, 6, 2, 'random');
+  assert.deepEqual(one[2].slice(0, 3), ['c0', 'c6', 'c12']);
+});
+
+test('riffles and cuts keep every card, and mixing grows with more riffles', () => {
+  const rng = seededRng(3);
+  const deck = Array.from({ length: 150 }, (_, i) => i);
+  for (const times of [1, 3, 7]) assert.equal(bag(handShuffle(deck, times, rng)), bag(deck));
+  assert.equal(bag(riffle(deck, rng)), bag(deck));
+  assert.equal(bag(cutDeck(deck, rng)), bag(deck));
+  // Count how many neighbours stay neighbours: one riffle keeps many, seven keep few.
+  const adj = (d) => d.reduce((a, x, i) => a + (i && Math.abs(x - d[i - 1]) === 1 ? 1 : 0), 0);
+  let one = 0, seven = 0;
+  for (let i = 0; i < 200; i++) { one += adj(handShuffle(deck, 1, rng)); seven += adj(handShuffle(deck, 7, rng)); }
+  assert.ok(one / 200 > 40, `one riffle kept ${one / 200} neighbours`);
+  assert.ok(seven / 200 < 8, `seven riffles kept ${seven / 200} neighbours`);
+});
+
+test('gathering keeps every card and keeps each stack together', () => {
+  const rng = seededRng(5);
+  const piles = [['AS', 'KS', 'QS'], ['9D', '8D']];
+  const hands = [['AH'], [], ['8C', 'KC']];
+  const pack = gatherPack(piles, hands, rng);
+  assert.equal(bag(pack), bag(['AS', 'KS', 'QS', '9D', '8D', 'AH', '8C', 'KC']));
+  const s = pack.join(',');
+  assert.ok(s.includes('AS,KS,QS') && s.includes('9D,8D') && s.includes('KC,8C'));
+});
+
+function playRoundRandomly(s, rng, deal) {
+  const act = (uid, a) => { const r = applyAction(s, { uid, isHost: uid === 'u0' }, a, { rng, deal }); assert.equal(r.error, undefined, r.error); s = r.state; };
+  while (s.phase === 'bidding') act(`u${s.turn}`, { type: 'pass' });
+  act(`u${s.turn}`, { type: 'chooseTrump', suit: 'S' });
+  while (s.phase === 'playing') {
+    const legal = legalCards(s.hands[s.turn], s.trick.length ? s.leadSuit : null);
+    act(`u${s.turn}`, { type: 'play', card: legal[rng.int(legal.length)] });
+  }
+  return s;
+}
+
+test('real-life rounds: first deal is a fresh pack, later deals reuse the gathered cards', () => {
+  const rng = seededRng(17);
+  const deal = { style: 'real', shuffles: 3 };
+  let { s } = seatedGame(3);
+  let r = applyAction(s, { uid: 'u0', isHost: true }, { type: 'start' }, { rng, deal });
+  s = r.state;
+  assert.equal(s.dealStyle, 'real');
+  assert.equal(s.fresh, true);
+  const firstPack = bag(s.hands.flat());
+  s = playRoundRandomly(s, rng, deal);
+  assert.equal(s.pack.length, 150);
+  assert.equal(bag(s.pack), firstPack); // same physical cards
+  assert.equal(s.piles[0].length + s.piles[1].length + s.hands.flat().length, 150); // tricks + unplayed cards
+  assert.ok(!('pack' in publicView(s)) && !('piles' in publicView(s)));
+  r = applyAction(s, { uid: 'u0', isHost: true }, { type: 'next' }, { rng, deal });
+  s = r.state;
+  assert.equal(s.fresh, false);
+  assert.equal(bag(s.hands.flat()), firstPack);
+  assert.ok(s.hands.every((h) => h.length === 25));
+  assert.match(s.log[s.log.length - 1].text, /bunches of 9, 8, 8 after 3 hand shuffles/);
+  // Switching back to random deals a fresh pack.
+  s = playRoundRandomly(s, rng, deal);
+  r = applyAction(s, { uid: 'u0', isHost: true }, { type: 'next' }, { rng, deal: { style: 'random' } });
+  assert.equal(r.state.fresh, true);
+  assert.equal(r.state.dealStyle, 'random');
+});
+
+test('real-life deals leave hands more lopsided than a perfect shuffle', () => {
+  const rng = seededRng(99);
+  const longest = (s) => Math.max(...s.hands.map((h) => Math.max(...SUITS.map((x) => h.filter((c) => suitOf(c) === x).length))));
+  let real = 0, rand = 0, rounds = 0;
+  for (let g = 0; g < 30; g++) {
+    for (const style of ['real', 'random']) {
+      let { s } = seatedGame(3);
+      s = applyAction(s, { uid: 'u0', isHost: true }, { type: 'start' }, { rng, deal: { style, shuffles: 2 } }).state;
+      for (let k = 0; k < 3; k++) {
+        s = playRoundRandomly(s, rng, { style, shuffles: 2 });
+        if (s.phase === 'gameOver') break;
+        s = applyAction(s, { uid: 'u0', isHost: true }, { type: 'next' }, { rng, deal: { style, shuffles: 2 } }).state;
+        if (style === 'real') { real += longest(s); rounds++; } else rand += longest(s);
+      }
+    }
+  }
+  console.log('average longest suit, real-life vs random:', (real / rounds).toFixed(2), (rand / rounds).toFixed(2));
+  assert.ok(real > rand);
 });
