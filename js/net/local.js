@@ -4,7 +4,7 @@
 
 const PREFIX = 'teri-db:';
 const COLLECTIONS = ['players', 'hands', 'actions', 'notices', 'chat'];
-const TOP_COLLECTIONS = ['lobbies', 'chatPresets', 'stickers', 'roomIndex'];
+const TOP_COLLECTIONS = ['lobbies', 'chatPresets', 'stickers', 'stickerData', 'roomIndex'];
 
 // Data is stored in "documents" so separate tabs rarely write the same key.
 function docDepth(segs) {
