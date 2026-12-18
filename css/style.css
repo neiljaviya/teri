@@ -1147,3 +1147,25 @@ html.vt-style::view-transition-new(root) { animation: none; }
 .adm-rooms small { color: var(--fg-muted); font-size: 13px; }
 label.btn { cursor: pointer; }
 .admin-link { display: inline-block; margin-top: 14px; font-size: 14px; font-weight: 500; color: var(--fg-muted); }
+
+/* animated sticker markers */
+.sticker-grid button { position: relative; }
+.anim-dot { position: absolute; right: 6px; bottom: 6px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--surface-2); }
+.adm-anim { position: absolute; left: 6px; bottom: 6px; padding: 1px 6px; border-radius: 6px; font-size: 10.5px; font-weight: 600; background: var(--btn-bg); color: var(--btn-fg); box-shadow: var(--shadow-sm); }
+.adm-stickers + .actions label.btn { flex: 1.4; }
+
+/* ================================================================ bots */
+
+.seat.bot .avatar { border-radius: 32%; }
+.seat.bot .avatar::before { border-radius: 32%; }
+.seat.bot .avatar .bot-ico { width: 62%; height: 62%; display: block; }
+.seat.bot.turn .avatar .bot-ico circle:not(:first-of-type) { animation: bot-blink 1.4s steps(1) infinite; }
+@keyframes bot-blink { 0%, 70% { opacity: 1; } 71%, 80% { opacity: 0.15; } 81% { opacity: 1; } }
+.btn .bot-ico { width: 18px; height: 18px; margin: -3px 6px -3px -2px; vertical-align: middle; }
+.lobby-panel .row-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.seg.levels button { text-align: left; padding: 10px 12px; }
+.seg.levels button small { margin-top: 2px; }
+.sheet .seg.levels { margin-bottom: 14px; }
+@media (prefers-reduced-motion: reduce) {
+  .seat.bot.turn .avatar .bot-ico circle { animation: none; }
+}
