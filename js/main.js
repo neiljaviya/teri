@@ -1,12 +1,13 @@
 // Every import carries the release number so a device never mixes old and new files.
-import { createLocalNet } from './net/local.js?v=6';
-import { Room, createRoom, watchLobbies, normalizeCode, sweepRooms, withDefaults } from './room.js?v=6';
-import { BUILTIN_PRESETS } from './admin.js?v=6';
+import { createLocalNet } from './net/local.js?v=7';
+import { Room, createRoom, watchLobbies, normalizeCode, sweepRooms, withDefaults } from './room.js?v=8';
+import { BUILTIN_PRESETS } from './admin.js?v=8';
+import { cachedFull, loadFull } from './stickers.js?v=7';
 import {
   SUITS, SUIT_SYMBOL as SYM, SUIT_NAME, suitOf, rankOf, teamOf, legalCards, cardLabel,
   MIN_BID, MAX_BID, TARGET_SUM, RACE_TARGET, TEAM_NAMES, CHALLENGE_MULTIPLIER,
-  BUNCHES,
-} from './engine.js?v=6';
+  BUNCHES, BOT_LEVELS, BOT_LEVEL_NAME, isBot, leadingTeam, nextFirstSeat,
+} from './engine.js?v=8';
 
 // ------------------------------------------------------------------ helpers
 
@@ -21,6 +22,13 @@ const HOLD_MS = 1500;
 const SAY_MS = 4200;
 const CHAT_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.2 3.6c-.5.4-1.3.1-1.3-.6V16A2.5 2.5 0 0 1 4 13.5z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>';
 const EASE = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
+const BOT_ICON = '<svg class="bot-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6v2.9" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="12" cy="2.8" r="1.4" fill="currentColor"/><rect x="4.6" y="6.6" width="14.8" height="12" rx="4.2" fill="none" stroke="currentColor" stroke-width="1.9"/><circle cx="9.4" cy="12.4" r="1.7" fill="currentColor"/><circle cx="14.6" cy="12.4" r="1.7" fill="currentColor"/><path d="M2.4 10.8v3.4M21.6 10.8v3.4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>';
+const LEVEL_BLURB = {
+  easy: 'Plays loosely and rarely bids',
+  medium: 'Sensible play, bids on good hands',
+  hard: 'Counts every card played',
+  extreme: 'Thinks through possible deals',
+};
 
 export const THEMES = [
   { id: 'ajrakh', name: 'Ajrakh', blurb: 'Indigo block print' },
@@ -36,6 +44,8 @@ const storedTheme = localStorage.getItem('teri-theme');
 const ui = {
   net: null,
   room: null,
+  botLevel: BOT_LEVELS.includes(localStorage.getItem('teri-bot-level')) ? localStorage.getItem('teri-bot-level') : 'medium',
+  seatMenu: -1,
   screen: 'boot',
   name: localStorage.getItem('teri-name') || '',
   joinCode: '',
@@ -235,7 +245,7 @@ async function boot() {
   const params = new URLSearchParams(location.search);
   if (params.has('admin')) {
     ui.screen = 'admin';
-    const { mountAdmin } = await import('./admin.js?v=6');
+    const { mountAdmin } = await import('./admin.js?v=8');
     return mountAdmin($('#app'), { config: loaded.config, adminEmail: loaded.adminEmail || 'test mode', playerNet: ui.net, toast });
   }
   // Admin settings, and a sweep of rooms everyone has walked away from.
@@ -433,9 +443,19 @@ function fxTrickWon(seat) {
 function chatContent(m, { small = false } = {}) {
   if (m.k === 's') {
     const s = ui.stickers.find((x) => x.id === m.s);
-    return s ? `<img src="${s.data}" alt="${esc(s.name || 'Sticker')}"${small ? ' class="mini-sticker"' : ''}>` : '<span class="dim">(sticker)</span>';
+    if (!s) return '<span class="dim">(sticker)</span>';
+    const full = s.data || cachedFull(s.id);
+    if (!full) requestSticker(s.id);
+    return `<img src="${full || s.thumb}" data-sticker="${esc(s.id)}" alt="${esc(s.name || 'Sticker')}"${small ? ' class="mini-sticker"' : ''}>`;
   }
   return esc(m.x || '');
+}
+
+// Full stickers (often animated) load only when someone sends one.
+function requestSticker(id) {
+  loadFull(ui.net, id).then((data) => {
+    if (data) document.querySelectorAll(`img[data-sticker="${id}"]`).forEach((img) => { img.src = data; });
+  });
 }
 
 function fxSay(m) {
@@ -563,7 +583,7 @@ function onClick(e) {
     case 'chat': ui.unread = 0; return openSheet('chat');
     case 'chat-tab': ui.chatTab = t.dataset.tab; return render();
     case 'say': closeSheet(); return sendChat({ kind: 'p', text: t.dataset.text });
-    case 'sticker': closeSheet(); return sendChat({ kind: 's', sticker: t.dataset.id });
+    case 'sticker': requestSticker(t.dataset.id); closeSheet(); return sendChat({ kind: 's', sticker: t.dataset.id });
     case 'styles': return openSheet('styles');
     case 'scores': return openSheet('scores');
     case 'last-trick': return openSheet('last');
@@ -590,9 +610,29 @@ function onClick(e) {
       return openSheet('confirm');
     case 'end-yes': ui.sheet = null; return sendFree({ type: 'toLobby' });
     case 'take-host': return room.takeOverHost().catch((err) => toast(friendlyError(err), 'error'));
-    case 'sit': return sendFree({ type: 'sit', seat: Number(t.dataset.seat), name: ui.name });
+    case 'sit': if (ui.sheet === 'seat') ui.sheet = null; return sendFree({ type: 'sit', seat: Number(t.dataset.seat), name: ui.name });
     case 'stand': return sendFree({ type: 'stand' });
-    case 'kick': return sendFree({ type: 'kick', seat: Number(t.dataset.seat) });
+    case 'kick': if (ui.sheet === 'seat') ui.sheet = null; return sendFree({ type: 'kick', seat: Number(t.dataset.seat) });
+    case 'seat-menu': ui.seatMenu = Number(t.dataset.seat); return openSheet('seat');
+    case 'bots': return openSheet('bots');
+    case 'bot-level':
+      ui.botLevel = t.dataset.level;
+      localStorage.setItem('teri-bot-level', ui.botLevel);
+      return render();
+    case 'add-bot':
+      ui.sheet = null;
+      ui.botLevel = t.dataset.level;
+      localStorage.setItem('teri-bot-level', ui.botLevel);
+      return sendFree({ type: 'addBot', seat: Number(t.dataset.seat), level: t.dataset.level });
+    case 'set-bot': ui.sheet = null; return sendFree({ type: 'setBot', seat: Number(t.dataset.seat), level: t.dataset.level });
+    case 'fill-bots':
+      ui.sheet = null;
+      st.seats.forEach((u, i) => { if (!u) sendFree({ type: 'addBot', seat: i, level: ui.botLevel }); });
+      return render();
+    case 'remove-bots':
+      ui.sheet = null;
+      st.seats.forEach((u, i) => { if (isBot(u)) sendFree({ type: 'kick', seat: i }); });
+      return render();
     case 'claim': return sendFree({ type: 'claimSeat', seat: Number(t.dataset.seat), name: ui.name });
     case 'set-size': return sendFree({ type: 'settings', teamSize: Number(t.dataset.size) });
     case 'shuffle': return sendFree({ type: 'shuffleSeats' });
@@ -897,12 +937,17 @@ function renderSeats(room, st, pos) {
     el.style.top = `${p.y}%`;
     el.style.setProperty('--ds', p.s.toFixed(3));
     const team = teamCls(teamOf(i));
-    const clickable = lobby && !uid;
+    const bot = isBot(uid);
+    // The host taps an empty seat to sit or add a bot, and a bot to change its level.
+    const menu = room.isHost && ((lobby && !uid) || bot);
+    const clickable = menu || (lobby && !uid);
     if (clickable) {
-      el.dataset.act = 'sit';
+      el.dataset.act = menu ? 'seat-menu' : 'sit';
       el.setAttribute('role', 'button');
       el.tabIndex = 0;
-      el.setAttribute('aria-label', `Sit in seat ${i + 1}, ${TEAM_NAMES[teamOf(i)]}`);
+      el.setAttribute('aria-label', bot
+        ? `${st.names[i]}, ${BOT_LEVEL_NAME[st.bots[uid]] || 'Medium'} bot. Change level${lobby ? ' or remove' : ''}`
+        : menu ? `Seat ${i + 1}, ${TEAM_NAMES[teamOf(i)]}: sit here or add a bot` : `Sit in seat ${i + 1}, ${TEAM_NAMES[teamOf(i)]}`);
     } else if (el.dataset.act) {
       delete el.dataset.act;
       el.removeAttribute('role');
@@ -914,15 +959,15 @@ function renderSeats(room, st, pos) {
       el.className = `seat empty ${team}`;
       setHTML(bubbles, '');
       setHTML(avatar, `<span>${lobby ? '+' : '?'}</span>`);
-      setHTML(label, lobby ? '<span class="nm">Sit here</span>' : '');
+      setHTML(label, lobby ? `<span class="nm">${room.isHost ? 'Sit or bot' : 'Sit here'}</span>` : '');
       setHTML(kickSlot, '');
       return;
     }
     const name = st.names[i] || 'Player';
-    const online = room.isOnline(uid);
+    const online = bot || room.isOnline(uid);
     const isTurn = !hold && st.turn === i && ['bidding', 'chooseTrump', 'playing'].includes(st.phase);
     const spect = !lobby && st.spectators.includes(i);
-    el.className = `seat ${team}${uid === room.uid ? ' me' : ''}${isTurn ? ' turn' : ''}${online ? '' : ' offline'}${spect ? ' spect' : ''}${hold && hold.winner === i ? ' won' : ''}`;
+    el.className = `seat ${team}${uid === room.uid ? ' me' : ''}${bot ? ' bot' : ''}${isTurn ? ' turn' : ''}${online ? '' : ' offline'}${spect ? ' spect' : ''}${hold && hold.winner === i ? ' won' : ''}`;
 
     let bubble = '';
     if (st.phase === 'bidding' || st.phase === 'chooseTrump') {
@@ -938,9 +983,10 @@ function renderSeats(room, st, pos) {
     const t = teamOf(i);
     const pile = !lobby && st.dealStyle === 'real' && st.collectors && st.collectors[t] === i && st.tricksWon[t] > 0
       ? `<span class="pile" aria-label="${TEAM_NAMES[t]} has ${st.tricksWon[t]} tricks">${st.tricksWon[t]}</span>` : '';
-    setHTML(avatar, `${esc(name.slice(0, 1).toUpperCase())}${count}${pile}`);
+    setHTML(avatar, `${bot ? BOT_ICON : esc(name.slice(0, 1).toUpperCase())}${count}${pile}`);
 
     const tags = [];
+    if (bot) tags.push(BOT_LEVEL_NAME[st.bots[uid]] || 'Medium');
     if (lobby && room.meta && room.meta.hostUid === uid) tags.push('host');
     if (!online) tags.push('offline');
     if (spect) tags.push('watching');
@@ -1049,6 +1095,10 @@ function dealText(s) {
     : 'Cards are shuffled and dealt one at a time.';
 }
 
+function scoringText(s) {
+  return s.scoring === 'total' ? 'Scoring: one shared total, where points a team takes cancel the other team\'s first.' : '';
+}
+
 function suitCounts(hand) {
   const c = { S: 0, D: 0, C: 0, H: 0 };
   hand.forEach((x) => { c[suitOf(x)]++; });
@@ -1074,19 +1124,23 @@ function renderDock(room, st) {
         </div>
         <div class="row">
           <label class="check"><input type="checkbox" id="public-room" ${room.meta && room.meta.isPublic ? 'checked' : ''}> Open games list</label>
-          <button class="btn small ghost" data-act="shuffle" ${seated < 2 ? 'disabled' : ''}>Shuffle seats</button>
+          <div class="row-btns">
+            <button class="btn small ghost" data-act="bots">${BOT_ICON}Bots</button>
+            <button class="btn small ghost" data-act="shuffle" ${seated < 2 ? 'disabled' : ''}>Shuffle seats</button>
+          </div>
         </div>
-        <p class="hint deal-hint">${dealText(room.settings)}</p>
+        <p class="hint deal-hint">${`${dealText(room.settings)} ${scoringText(room.settings)}`.trim()}</p>
         <button class="btn primary wide" data-act="start" ${full ? '' : 'disabled'}>${full ? 'Deal the cards' : `Waiting for ${st.seats.length - seated} more player${st.seats.length - seated === 1 ? '' : 's'}`}</button>
       </div>`;
     } else {
-      html = `<div class="prompt"><p>${me >= 0 ? 'Waiting for the host to deal.' : 'Tap an empty seat to sit down.'} Seats alternate teams: ${TEAM_NAMES[0]} and ${TEAM_NAMES[1]}. ${dealText(room.settings)}</p>${me >= 0 ? '<button class="btn small ghost" data-act="stand">Stand up</button>' : ''}</div>`;
+      html = `<div class="prompt"><p>${me >= 0 ? 'Waiting for the host to deal.' : 'Tap an empty seat to sit down.'} Seats alternate teams: ${TEAM_NAMES[0]} and ${TEAM_NAMES[1]}. ${dealText(room.settings)} ${scoringText(room.settings)}</p>${me >= 0 ? '<button class="btn small ghost" data-act="stand">Stand up</button>' : ''}</div>`;
     }
   } else if (me < 0) {
     kind = 'watch';
-    const offline = st.seats.map((u, i) => ({ u, i })).filter(({ u }) => u && !room.isOnline(u));
-    html = `<div class="prompt"><p>You're watching this game.${offline.length ? ' These players are offline. Take a seat to play their cards:' : ''}</p>
-      ${offline.map(({ i }) => `<button class="btn small" data-act="claim" data-seat="${i}">Play as ${esc(st.names[i])}</button>`).join('')}</div>`;
+    const open = st.seats.map((u, i) => ({ u, i })).filter(({ u }) => u && (isBot(u) || !room.isOnline(u)));
+    const bots = open.some(({ u }) => isBot(u));
+    html = `<div class="prompt"><p>You're watching this game.${open.length ? ` ${bots ? 'Take over from a bot' : 'These players are offline. Take a seat'}${bots && open.length > open.filter(({ u }) => isBot(u)).length ? ' or an offline player' : ''} to play:` : ''}</p>
+      ${open.map(({ u, i }) => `<button class="btn small" data-act="claim" data-seat="${i}">${isBot(u) ? `Replace ${esc(st.names[i])}` : `Play as ${esc(st.names[i])}`}</button>`).join('')}</div>`;
   } else if (st.phase === 'bidding') {
     if (isMyTurn) {
       kind = 'bid-me';
@@ -1311,6 +1365,8 @@ function renderSheet() {
     case 'scores': body = st ? scoresHTML(room, st) : ''; break;
     case 'last': body = st ? lastTrickHTML(st) : ''; break;
     case 'result': body = st && st.result ? resultHTML(room, st) : ''; break;
+    case 'seat': body = st && room.isHost ? seatMenuHTML(room, st) : ''; break;
+    case 'bots': body = st && room.isHost && st.phase === 'lobby' ? botsHTML(st) : ''; break;
     case 'confirm': body = ui.confirm ? `<p class="confirm-text">${esc(ui.confirm.text)}</p><div class="actions"><button class="btn" data-act="close-sheet">Cancel</button><button class="btn danger" data-act="${ui.confirm.act}">${esc(ui.confirm.label)}</button></div>` : ''; break;
   }
   if (!body) {
@@ -1345,6 +1401,42 @@ function renderSheet() {
   tweenNumbers(root);
 }
 
+function levelButtons(act, current, seat) {
+  return `<div class="seg levels" role="radiogroup" aria-label="Bot level">${BOT_LEVELS.map((lv) => `<button role="radio" aria-checked="${lv === current}" class="${lv === current ? 'on' : ''}" data-act="${act}" data-level="${lv}"${seat >= 0 ? ` data-seat="${seat}"` : ''}>${BOT_LEVEL_NAME[lv]}<small>${LEVEL_BLURB[lv]}</small></button>`).join('')}</div>`;
+}
+
+function seatMenuHTML(room, st) {
+  const i = ui.seatMenu;
+  if (i < 0 || i >= st.seats.length) return '';
+  const uid = st.seats[i];
+  const lobby = st.phase === 'lobby';
+  const team = TEAM_NAMES[teamOf(i)];
+  if (!uid) {
+    if (!lobby) return '';
+    return `<h2>Seat ${i + 1}, ${team}</h2>
+      ${room.mySeat !== i ? `<div class="actions"><button class="btn wide" data-act="sit" data-seat="${i}">Sit here yourself</button></div>` : ''}
+      <h3>Or add a bot</h3>${levelButtons('add-bot', '', i)}`;
+  }
+  if (!isBot(uid)) return '';
+  return `<h2>${esc(st.names[i])}, ${team}</h2>
+    <p class="fine" style="margin:0 0 12px">Choose how well this bot plays.${lobby ? '' : ' A new level takes effect from its next move.'}</p>
+    ${levelButtons('set-bot', st.bots[uid], i)}
+    ${lobby ? `<div class="actions"><button class="btn danger wide" data-act="kick" data-seat="${i}">Remove bot</button></div>` : ''}`;
+}
+
+function botsHTML(st) {
+  const empty = st.seats.filter((u) => !u).length;
+  const bots = st.seats.filter(isBot).length;
+  return `<h2>Bots</h2>
+    <p class="fine" style="margin:0 0 12px">Bots fill seats when you're short of players. They see only their own cards, and they play from your device, so keep Teri open during the game.</p>
+    ${levelButtons('bot-level', ui.botLevel, -1)}
+    <div class="actions">
+      ${bots ? `<button class="btn" data-act="remove-bots">Remove ${bots === 1 ? 'the bot' : `all ${bots} bots`}</button>` : ''}
+      <button class="btn primary${bots ? '' : ' wide'}" data-act="fill-bots" ${empty ? '' : 'disabled'}>${empty ? `Fill ${empty} empty seat${empty === 1 ? '' : 's'}` : 'No empty seats'}</button>
+    </div>
+    <p class="fine">To add a single bot, tap an empty seat on the table. Tap a bot to change its level.</p>`;
+}
+
 function chatLogHTML(room) {
   const recent = room.chat.slice(-12);
   if (!recent.length) return '<p class="empty">No messages yet.</p>';
@@ -1365,7 +1457,7 @@ function chatHTML(room) {
     body = `<div class="say-chips">${presets.map((p) => `<button class="chip" data-act="say" data-text="${esc(p)}">${esc(p)}</button>`).join('')}</div>`;
   } else if (ui.chatTab === 'stickers') {
     body = ui.stickers.length
-      ? `<div class="sticker-grid">${ui.stickers.map((s) => `<button data-act="sticker" data-id="${esc(s.id)}" aria-label="Send ${esc(s.name || 'sticker')}"><img src="${s.data}" alt=""></button>`).join('')}</div>`
+      ? `<div class="sticker-grid">${ui.stickers.map((s) => `<button data-act="sticker" data-id="${esc(s.id)}" aria-label="Send ${esc(s.name || 'sticker')}"><img src="${s.thumb || s.data}" alt="">${s.anim ? '<span class="anim-dot" aria-hidden="true"></span>' : ''}</button>`).join('')}</div>`
       : '<p class="empty">No stickers yet. The admin can add some.</p>';
   } else {
     body = `<form class="join-row chat-form" id="chat-form"><input id="chat-text" maxlength="80" placeholder="Say something" autocomplete="off" enterkeyhint="send" aria-label="Message"><button class="btn primary" type="submit">Send</button></form>`;
@@ -1403,9 +1495,13 @@ function scoresHTML(room, st) {
       <td>${r.bid ? `${r.bid.n}${sym(r.bid.suit)} ${TEAM_NAMES[teamOf(r.bid.seat)].slice(-1)}` : `13${sym(r.trump)}`}</td>
       <td>${r.tricksWon[0]}–${r.tricksWon[1]}</td>
       <td class="${teamCls(r.loseTeam)}">+${r.points} ${TEAM_NAMES[r.loseTeam].slice(-1)}${r.mult > 1 ? ' ×4' : ''}</td>
+      <td>${r.scores[0]}–${r.scores[1]}</td>
     </tr>`).join('');
-  return `<h2>Scores</h2><p class="fine">First team to ${ts} points loses.</p>${bars}
-    ${hist.length ? `<table class="hist"><thead><tr><th>Round</th><th>Bid</th><th>Tricks A–B</th><th>Points</th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="empty">No rounds finished yet.</p>'}`;
+  const how = st.scoring === 'total'
+    ? `One shared total: the points a team takes first cancel the other team's points, and the total sits with one team at a time. Whoever reaches ${ts} loses.`
+    : `First team to ${ts} points loses.`;
+  return `<h2>Scores</h2><p class="fine">${how}</p>${bars}
+    ${hist.length ? `<table class="hist"><thead><tr><th>Round</th><th>Bid</th><th>Tricks A–B</th><th>Points</th><th>Score</th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="empty">No rounds finished yet.</p>'}`;
 }
 
 function lastTrickHTML(st) {
@@ -1425,7 +1521,20 @@ function resultHTML(room, st) {
       <span>${r.tricksWon[t]} of ${r.targets[t]} tricks</span>
       <b>${t === lose ? `+${r.points}` : '+0'}</b></div>`;
   const challenge = r.mult > 1 ? `<p class="fine">${esc(st.names[r.challengeSeat])} challenged, so points were ×${r.mult}: ${r.targets[lose]} × ${r.mult} = ${r.points}.</p>` : '';
-  const bars = `<div>${[0, 1].map((t) => `<div class="score-line ${teamCls(t)}"><span>${TEAM_NAMES[t]}</span><span class="bar"><i style="width:${Math.min(100, (st.scores[t] / ts) * 100)}%"></i></span>${num(`res${t}-${r.round}`, st.scores[t], t === lose ? st.scores[t] - r.points : st.scores[t])}</div>`).join('')}</div>`;
+  const prev = r.prevScores || [0, 1].map((t) => (t === lose ? st.scores[t] - r.points : st.scores[t]));
+  const bars = `<div>${[0, 1].map((t) => `<div class="score-line ${teamCls(t)}"><span>${TEAM_NAMES[t]}</span><span class="bar"><i style="width:${Math.min(100, (st.scores[t] / ts) * 100)}%"></i></span>${num(`res${t}-${r.round}`, st.scores[t], prev[t])}</div>`).join('')}</div>`;
+  let total = '';
+  if (r.scoring === 'total' && prev[r.winTeam] > 0) {
+    const cancel = Math.min(r.points, prev[r.winTeam]);
+    const holder = st.scores[0] > 0 ? 0 : st.scores[1] > 0 ? 1 : -1;
+    total = `<p class="fine">Those ${r.points} cancel ${cancel} of ${TEAM_NAMES[r.winTeam]}'s ${prev[r.winTeam]}. ${holder < 0 ? 'The total is back to 0.' : `${TEAM_NAMES[holder]} now holds ${st.scores[holder]}.`}</p>`;
+  }
+  let next = '';
+  if (!over && r.round === st.round) {
+    const seat = nextFirstSeat(st.firstSeat, st.seats.length, st.scores);
+    const lead = leadingTeam(st.scores);
+    next = `<p class="fine">Next round, ${esc(st.names[seat])} gets the first card${lead >= 0 ? ` because ${TEAM_NAMES[lead]} is ahead` : ' because the scores are level'}.</p>`;
+  }
   const actions = room.isHost
     ? over
       ? '<div class="actions"><button class="btn" data-act="to-lobby">Back to lobby</button><button class="btn primary" data-act="start">Play again</button></div>'
@@ -1434,8 +1543,8 @@ function resultHTML(room, st) {
   return `<h2>${over ? `${TEAM_NAMES[r.winTeam]} wins the game` : `Round ${r.round}`}</h2>
     <p class="headline">${esc(resultHeadline(st, r))} ${TEAM_NAMES[lose]} takes ${r.points} point${r.points === 1 ? '' : 's'}.</p>
     <div>${line(0)}${line(1)}</div>${challenge}
-    <h3>Total</h3>${bars}
-    ${over ? `<p class="fine">${TEAM_NAMES[lose]} reached ${ts}.</p>` : ''}
+    <h3>Total</h3>${bars}${total}
+    ${over ? `<p class="fine">${TEAM_NAMES[lose]} reached ${ts}.</p>` : next}
     ${actions}`;
 }
 
@@ -1445,6 +1554,7 @@ function rulesHTML() {
     <h3>Teams and cards</h3>
     <p>Six or eight players sit in a circle, alternating between ${TEAM_NAMES[0]} and ${TEAM_NAMES[1]}. The pack uses only 8s up to Aces from one deck per player, trimmed so everyone gets 25 cards: with six players there are six of each A, K, Q, J and 10 per suit, five 9s, and two or three 8s.</p>
     <h3>Bidding</h3>
+    <p>In the first round a random player gets the first card. After that it goes to the next player of the team that's ahead (the team with fewer points), counting round the table from last round's first player. If the scores are level, it moves one seat on.</p>
     <p>The player after the one who got the first card bids first. A bid is a number of tricks your team will win, plus the trump suit you want. Bids start at ${MIN_BID} and each new bid must be higher. You can pass and still bid later. Bidding ends once everyone else passes after the last bid.</p>
     <p>The bidding team must win its bid. The other team must win ${TARGET_SUM} minus the bid: against 15 they need 11.</p>
     <p>If nobody bids, the player who got the first card picks trump and the first team to win ${RACE_TARGET} tricks takes the round.</p>
@@ -1457,6 +1567,7 @@ function rulesHTML() {
     <p>If any player is left holding only trumps, players with no trumps at all can't win another trick, so they watch the rest of the round.</p>
     <h3>Winning</h3>
     <p>Points are bad. The first team to reach 100 loses the game.</p>
+    <p>Some tables use one shared total instead. It sits with one team at a time: if Team A holds 50 and Team B takes 40, Team A is left with 10. If the total reaches 100 while a team holds it, that team loses. The host's admin picks which way a room scores.</p>
   </div>`;
 }
 

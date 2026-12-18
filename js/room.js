@@ -14,9 +14,10 @@
 //   roomIndex/{code}          when someone was last connected (rooms expire)
 //   settings, chatPresets, stickers   set from the admin panel
 
-import { createGame, applyAction, publicView, sortHand } from './engine.js?v=6';
+import { createGame, applyAction, publicView, sortHand, isBot } from './engine.js?v=8';
+import { nextBotMove, botWaiting, botDelay } from './bots.js?v=8';
 
-export const DEFAULT_SETTINGS = { dealStyle: 'random', shuffles: 3, allowCustomText: true, roomTtlMin: 30 };
+export const DEFAULT_SETTINGS = { dealStyle: 'random', shuffles: 3, allowCustomText: true, roomTtlMin: 30, scoring: 'classic' };
 export const withDefaults = (s) => ({ ...DEFAULT_SETTINGS, ...(s || {}) });
 const HEARTBEAT_MS = 2 * 60 * 1000;
 const MIN_TTL_MIN = 15; // the database rules refuse to delete rooms younger than this
@@ -235,6 +236,8 @@ class HostController {
     this.seen = new Set();
     this.stopped = false;
     this.unsubs = [];
+    this.botMemo = new Map(); // which bots decided to challenge this round
+    this.botTimer = null;
   }
 
   async start() {
@@ -249,11 +252,52 @@ class HostController {
     if (this.stopped) return;
     this.unsubs.push(this.net.onChildAdded(`${this.base}/actions`, (key, val) => this.enqueue(key, val)));
     this.unsubs.push(this.net.onConnection((ok) => ok && this.publishListing(true)));
+    this.scheduleBots();
   }
 
   stop() {
     this.stopped = true;
+    clearTimeout(this.botTimer);
     this.unsubs.forEach((u) => u && u());
+  }
+
+  ctx() {
+    const set = this.room.settings;
+    return {
+      isOnline: (u) => this.room.isOnline(u),
+      deal: { style: set.dealStyle, shuffles: set.shuffles },
+      scoring: set.scoring,
+    };
+  }
+
+  // Bots play from the host's device, after a short pause so people can follow.
+  scheduleBots() {
+    clearTimeout(this.botTimer);
+    if (this.stopped || !this.state) return;
+    const waiting = botWaiting(this.state, this.botMemo);
+    if (!waiting) return;
+    const v = this.state.v;
+    this.botTimer = setTimeout(() => {
+      this.queue = this.queue.then(() => this.runBot(v)).catch((err) => console.error('bot', err));
+    }, botDelay(this.state, waiting));
+  }
+
+  async runBot(v) {
+    if (this.stopped || !this.state || this.state.v !== v) return;
+    const s = this.state;
+    for (const key of this.botMemo.keys()) if (!key.startsWith(`${s.round}:`)) this.botMemo.delete(key);
+    const move = nextBotMove(s, this.botMemo);
+    if (!move) return this.scheduleBots();
+    const result = applyAction(s, { uid: move.uid, isHost: false }, move.action, this.ctx());
+    if (result.error) {
+      console.warn('bot move refused', move.action, result.error);
+      return;
+    }
+    const updates = this.diff(s, result.state);
+    this.state = result.state;
+    await this.net.update('', updates);
+    this.publishListing(false);
+    this.scheduleBots();
   }
 
   enqueue(key, val) {
@@ -268,10 +312,7 @@ class HostController {
     try { action = JSON.parse(val.a); } catch { /* ignore */ }
     const actor = { uid: val.uid, isHost: val.uid === this.net.uid };
     const result = action
-      ? applyAction(this.state, actor, action, {
-        isOnline: (u) => this.room.isOnline(u),
-        deal: { style: this.room.settings.dealStyle, shuffles: this.room.settings.shuffles },
-      })
+      ? applyAction(this.state, actor, action, this.ctx())
       : { state: this.state, error: 'That move could not be read.' };
     const updates = { [`${this.base}/actions/${key}`]: null };
     if (result.error) {
@@ -281,7 +322,10 @@ class HostController {
       this.state = result.state;
     }
     await this.net.update('', updates);
-    if (!result.error) this.publishListing(false);
+    if (!result.error) {
+      this.publishListing(false);
+      this.scheduleBots();
+    }
   }
 
   diff(prev, next) {
@@ -294,7 +338,7 @@ class HostController {
     if (!prev || JSON.stringify(prev.history) !== history) u[`${b}/history`] = history;
     const hands = (s) => {
       const m = {};
-      if (s) s.seats.forEach((uid, i) => { if (uid && s.hands[i] && s.hands[i].length) m[uid] = s.hands[i].join(','); });
+      if (s) s.seats.forEach((uid, i) => { if (uid && !isBot(uid) && s.hands[i] && s.hands[i].length) m[uid] = s.hands[i].join(','); });
       return m;
     };
     const before = hands(prev);

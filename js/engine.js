@@ -18,11 +18,17 @@ export const CHALLENGE_MULTIPLIER = 4;
 export const TEAM_NAMES = ['Team A', 'Team B'];
 export const BUNCHES = [9, 8, 8]; // real-life deal: everyone gets 9, then 8, then 8
 export const DEFAULT_SHUFFLES = 3;
+export const BOT_LEVELS = ['easy', 'medium', 'hard', 'extreme'];
+export const BOT_LEVEL_NAME = { easy: 'Easy', medium: 'Medium', hard: 'Hard', extreme: 'Extreme' };
+// 'classic': each team keeps its own score. 'total': one shared total that
+// sits with one team at a time; a team's new points cancel the other's first.
+export const SCORING = ['classic', 'total'];
 
 export const suitOf = (card) => card.slice(-1);
 export const rankOf = (card) => card.slice(0, -1);
 export const valueOf = (card) => RANK_VALUE[rankOf(card)];
 export const teamOf = (seat) => seat % 2; // seats alternate teams around the table
+export const isBot = (uid) => typeof uid === 'string' && uid.startsWith('bot-');
 export const cardLabel = (card) => rankOf(card) + SUIT_SYMBOL[suitOf(card)];
 
 export function sortHand(cards) {
@@ -209,6 +215,9 @@ export function createGame({ teamSize = 3, targetScore = 100 } = {}) {
     challengeOpen: false,
     spectators: [],
     scores: [0, 0],
+    scoring: 'classic', // fixed when a game starts, from the admin settings
+    bots: {}, // uid -> level for seats played by the computer
+    tricks: [], // this round's finished tricks [{ plays, winner }] (secret; only bots read it)
     result: null,
     history: [],
     log: [],
@@ -223,7 +232,7 @@ export function createGame({ teamSize = 3, targetScore = 100 } = {}) {
 }
 
 export function publicView(state) {
-  const { hands, history, piles, pack, ...rest } = state;
+  const { hands, history, piles, pack, tricks, ...rest } = state;
   return { ...rest, handCounts: hands.map((h) => h.length) };
 }
 
@@ -248,10 +257,31 @@ function log(s, text, kind = 'info') {
 
 const cleanName = (name) => String(name || '').replace(/\s+/g, ' ').trim().slice(0, 20) || 'Player';
 
+// The team with fewer points is ahead (with total scoring, the team at 0).
+// -1 when the scores are level.
+export function leadingTeam(scores) {
+  if (scores[0] === scores[1]) return -1;
+  return scores[0] < scores[1] ? 0 : 1;
+}
+
+// Who gets the first card next round: the leading team's next player after
+// last round's first player. When the scores are level it moves one seat on.
+export function nextFirstSeat(firstSeat, n, scores) {
+  const lead = leadingTeam(scores);
+  let k = (firstSeat + 1) % n;
+  if (lead >= 0) while (teamOf(k) !== lead) k = (k + 1) % n;
+  return k;
+}
+
 // deal: { style: 'random' | 'real', shuffles: 1-7 } from the admin settings.
 function startRound(s, rng, deal = {}) {
   const n = seatCount(s);
-  if (s.round > 0) s.firstSeat = (s.firstSeat + 1) % n;
+  let why = '';
+  if (s.round > 0) {
+    s.firstSeat = nextFirstSeat(s.firstSeat, n, s.scores);
+    const lead = leadingTeam(s.scores);
+    why = lead >= 0 ? `${TEAM_NAMES[lead]} is ahead, so ` : 'The scores are level, so ';
+  }
   s.round += 1;
   const style = deal.style === 'real' ? 'real' : 'random';
   const shuffles = Math.min(7, Math.max(1, Math.round(Number(deal.shuffles) || DEFAULT_SHUFFLES)));
@@ -268,14 +298,14 @@ function startRound(s, rng, deal = {}) {
     bids: [], highBid: null, passes: 0, trump: null, trumpSeat: -1, declarerTeam: -1,
     targets: [0, 0], tricksWon: [0, 0], trickNo: 0, trick: [], leadSuit: null, lastTrick: null,
     challenge: null, challengeOpen: false, spectators: [], result: null,
-    dealStyle: style, shuffles, fresh, piles: [[], []], collectors: [-1, -1], pack: null,
+    dealStyle: style, shuffles, fresh, piles: [[], []], collectors: [-1, -1], pack: null, tricks: [],
   });
   s.phase = 'bidding';
   s.turn = (s.firstSeat + 1) % n;
   const how = style === 'real'
     ? `Dealt in bunches of ${BUNCHES.join(', ')}${fresh ? ' from a fresh pack' : ` after ${shuffles} hand shuffle${shuffles === 1 ? '' : 's'}`}.`
     : 'Shuffled and dealt one card at a time.';
-  log(s, `Round ${s.round}. ${how} ${nameOf(s, s.firstSeat)} got the first card, so bidding starts with ${nameOf(s, s.turn)}.`, 'deal');
+  log(s, `Round ${s.round}. ${how} ${why}${nameOf(s, s.firstSeat)} got the first card. ${nameOf(s, s.turn)} bids first.`, 'deal');
 }
 
 function beginPlay(s) {
@@ -310,6 +340,8 @@ function resolveTrick(s, rng) {
   s.tricksWon[team] += 1;
   s.trickNo += 1;
   s.lastTrick = { no: s.trickNo, plays, winner: win.seat, leadSuit: s.leadSuit };
+  if (!Array.isArray(s.tricks)) s.tricks = [];
+  s.tricks.push({ plays, winner: win.seat });
   s.trick = [];
   s.leadSuit = null;
   s.challengeOpen = false;
@@ -342,7 +374,15 @@ function endRound(s, winTeam, rng) {
   const loseTeam = 1 - winTeam;
   const mult = s.challenge ? CHALLENGE_MULTIPLIER : 1;
   const points = s.targets[loseTeam] * mult;
-  s.scores[loseTeam] += points;
+  const prevScores = [...s.scores];
+  if (s.scoring === 'total') {
+    // One shared total: the new points cancel the other team's first.
+    const net = s.scores[loseTeam] + points - s.scores[winTeam];
+    s.scores[loseTeam] = Math.max(0, net);
+    s.scores[winTeam] = Math.max(0, -net);
+  } else {
+    s.scores[loseTeam] += points;
+  }
   s.turn = -1;
   s.challengeOpen = false;
   s.result = {
@@ -350,10 +390,15 @@ function endRound(s, winTeam, rng) {
     targets: [...s.targets], tricksWon: [...s.tricksWon],
     bid: s.highBid ? { ...s.highBid } : null, trump: s.trump, trumpSeat: s.trumpSeat,
     challengeSeat: s.challenge ? s.challenge.seat : -1,
-    scores: [...s.scores],
+    scores: [...s.scores], prevScores, scoring: s.scoring,
   };
   s.history.push(s.result);
-  log(s, `${TEAM_NAMES[winTeam]} made ${s.targets[winTeam]}. ${TEAM_NAMES[loseTeam]} takes ${points} point${points === 1 ? '' : 's'}${mult > 1 ? ' (challenge ×4)' : ''}.`, 'round');
+  let after = '';
+  if (s.scoring === 'total') {
+    const holder = s.scores[0] > 0 ? 0 : s.scores[1] > 0 ? 1 : -1;
+    after = holder < 0 ? ' The total is back to 0.' : ` ${TEAM_NAMES[holder]} now holds ${s.scores[holder]}.`;
+  }
+  log(s, `${TEAM_NAMES[winTeam]} made ${s.targets[winTeam]}. ${TEAM_NAMES[loseTeam]} takes ${points} point${points === 1 ? '' : 's'}${mult > 1 ? ' (challenge ×4)' : ''}.${after}`, 'round');
   if (s.scores[loseTeam] >= s.settings.targetScore) {
     s.phase = 'gameOver';
     s.result.gameLoser = loseTeam;
@@ -409,6 +454,7 @@ export function applyAction(state, actor, action, ctx = {}) {
         s.seats = Array.from({ length: m }, (_, i) => s.seats[i] || '');
         s.names = Array.from({ length: m }, (_, i) => s.names[i] || '');
         s.hands = Array.from({ length: m }, () => []);
+        dropMissingBots(s);
       }
       if (action.targetScore !== undefined) {
         const t = Number(action.targetScore);
@@ -435,6 +481,34 @@ export function applyAction(state, actor, action, ctx = {}) {
       if (!s.seats[k]) return fail('That seat is already empty.');
       s.seats[k] = '';
       s.names[k] = '';
+      dropMissingBots(s);
+      break;
+    }
+    case 'addBot': {
+      if ((e = needHost())) return fail(e);
+      if (s.phase !== 'lobby') return fail('Add bots in the lobby.');
+      const k = Number(action.seat);
+      if (!Number.isInteger(k) || k < 0 || k >= n) return fail('That seat does not exist.');
+      if (s.seats[k]) return fail('That seat is taken.');
+      const level = BOT_LEVELS.includes(action.level) ? action.level : 'medium';
+      if (!s.bots) s.bots = {};
+      let id;
+      do { id = 'bot-' + Array.from({ length: 8 }, () => 'abcdefghijkmnpqrstuvwxyz23456789'[rng.int(32)]).join(''); } while (s.seats.includes(id));
+      const used = new Set(s.seats.filter(isBot).map((u) => s.names[s.seats.indexOf(u)]));
+      let num = 1;
+      while (used.has(`Bot ${num}`)) num++;
+      s.seats[k] = id;
+      s.names[k] = `Bot ${num}`;
+      s.bots[id] = level;
+      break;
+    }
+    case 'setBot': {
+      if ((e = needHost())) return fail(e);
+      const k = Number(action.seat);
+      const id = s.seats[k];
+      if (!isBot(id)) return fail('That seat is not a bot.');
+      if (!BOT_LEVELS.includes(action.level)) return fail('Choose Easy, Medium, Hard or Extreme.');
+      s.bots[id] = action.level;
       break;
     }
     case 'start': {
@@ -442,11 +516,12 @@ export function applyAction(state, actor, action, ctx = {}) {
       if (s.phase !== 'lobby' && s.phase !== 'gameOver') return fail('A game is already running.');
       if (s.seats.some((u) => !u)) return fail(`All ${n} seats must be filled to start.`);
       s.scores = [0, 0];
+      s.scoring = ctx.scoring === 'total' ? 'total' : 'classic';
       s.history = [];
       s.round = 0;
       s.firstSeat = rng.int(n);
       s.pack = null; // new game, new pack
-      log(s, `New game: ${n} players, first team to ${s.settings.targetScore} points loses.`);
+      log(s, `New game: ${n} players, ${s.scoring === 'total' ? 'one shared total, ' : ''}first team to ${s.settings.targetScore} points loses.`);
       startRound(s, rng, ctx.deal);
       break;
     }
@@ -459,7 +534,7 @@ export function applyAction(state, actor, action, ctx = {}) {
     case 'toLobby': {
       if ((e = needHost())) return fail(e);
       const fresh = createGame(s.settings);
-      Object.assign(s, fresh, { v: s.v, seats: s.seats, names: s.names, log: s.log, logSeq: s.logSeq });
+      Object.assign(s, fresh, { v: s.v, seats: s.seats, names: s.names, bots: s.bots || {}, log: s.log, logSeq: s.logSeq });
       log(s, 'The host ended the game and returned to the lobby.');
       break;
     }
@@ -469,7 +544,8 @@ export function applyAction(state, actor, action, ctx = {}) {
       const k = Number(action.seat);
       const occupant = s.seats[k];
       if (!occupant) return fail('That seat does not exist.');
-      if (ctx.isOnline && ctx.isOnline(occupant)) return fail(`${nameOf(s, k)} is still connected.`);
+      if (!isBot(occupant) && ctx.isOnline && ctx.isOnline(occupant)) return fail(`${nameOf(s, k)} is still connected.`);
+      if (isBot(occupant)) delete s.bots[occupant];
       s.seats[k] = uid;
       const old = nameOf(s, k);
       s.names[k] = cleanName(action.name);
@@ -552,6 +628,10 @@ export function applyAction(state, actor, action, ctx = {}) {
   }
   s.v += 1;
   return { state: s };
+}
+
+function dropMissingBots(s) {
+  for (const id of Object.keys(s.bots || {})) if (!s.seats.includes(id)) delete s.bots[id];
 }
 
 function finishBidding(s) {

@@ -1,7 +1,8 @@
 // The admin panel (open the site with ?admin). Only the admin email can sign
 // in here; the database rules enforce the same thing on every write.
 
-import { DEFAULT_SETTINGS, withDefaults, sweepRooms } from './room.js?v=6';
+import { DEFAULT_SETTINGS, withDefaults, sweepRooms } from './room.js?v=8';
+import { makeSticker, stickersFromZip, isZip } from './stickers.js?v=7';
 
 export const BUILTIN_PRESETS = ['Kem cho!', 'Saras!', 'Chalo, jaldi!', 'Nice one!', 'Well played', 'Oops', 'Good luck', 'Thank you', 'One more round?'];
 
@@ -23,37 +24,6 @@ function authMessage(err) {
   if (/network/.test(code)) return 'No connection. Check your internet.';
   if (/PERMISSION_DENIED|permission/i.test(String(err && (err.code || err.message)))) return 'The database refused that. Publish the latest database.rules.json in Firebase › Realtime Database › Rules.';
   return (err && err.message) || String(err);
-}
-
-// Shrink a picture to a small sticker stored as text in the database.
-// Small GIFs are kept as they are so they stay animated.
-function fileToSticker(file) {
-  return new Promise((resolve, reject) => {
-    if (file.type === 'image/gif' && file.size <= 150 * 1024) {
-      const fr = new FileReader();
-      fr.onload = () => resolve(fr.result);
-      fr.onerror = () => reject(new Error('Could not read that file.'));
-      return fr.readAsDataURL(file);
-    }
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      for (const max of [192, 144, 112]) {
-        const scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
-        const c = document.createElement('canvas');
-        c.width = Math.max(1, Math.round(img.naturalWidth * scale));
-        c.height = Math.max(1, Math.round(img.naturalHeight * scale));
-        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-        let data = c.toDataURL('image/webp', 0.86);
-        if (!data.startsWith('data:image/webp')) data = c.toDataURL('image/png');
-        if (data.length <= 380000) return resolve(data);
-      }
-      reject(new Error('That picture is too detailed to use as a sticker.'));
-    };
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('That file is not a picture this browser can read.')); };
-    img.src = url;
-  });
 }
 
 export async function mountAdmin(app, { config, adminEmail, playerNet, toast }) {
@@ -89,7 +59,7 @@ export async function mountAdmin(app, { config, adminEmail, playerNet, toast }) 
       return;
     }
   } else {
-    const { createLocalAdminNet } = await import('./net/local.js?v=6');
+    const { createLocalAdminNet } = await import('./net/local.js?v=7');
     st.net = createLocalAdminNet(playerNet);
   }
   const net = st.net;
@@ -124,6 +94,7 @@ export async function mountAdmin(app, { config, adminEmail, playerNet, toast }) 
     if (!body.firstChild) {
       body.innerHTML = `
       <section class="panel" id="adm-deal"></section>
+      <section class="panel" id="adm-scoring"></section>
       <section class="panel">
         <h2>Chat</h2>
         <div id="adm-chatset"></div>
@@ -137,13 +108,19 @@ export async function mountAdmin(app, { config, adminEmail, playerNet, toast }) 
       </section>
       <section class="panel">
         <h2>Stickers</h2>
-        <p class="fine" style="margin:0 0 10px">Pictures players can send during a game. They're shrunk to a small size; GIFs under 150 KB keep their animation.</p>
+        <p class="fine" style="margin:0 0 10px">Pictures players can send during a game. Animated stickers (WebP, GIF or APNG up to 500 KB) keep moving.</p>
+        <p class="fine" style="margin:0 0 12px">From WhatsApp: export a chat with media, then pick the .zip here and every sticker in it is added. Duplicates are skipped.</p>
         <div id="adm-stickers" class="adm-stickers"></div>
-        <label class="btn wide" style="margin-top:12px">Add stickers<input id="adm-sticker-file" type="file" accept="image/*" multiple hidden></label>
+        <div class="actions" style="margin-top:12px">
+          <label class="btn primary">Add stickers or a .zip<input id="adm-sticker-file" type="file" accept="image/*,.webp,.zip,application/zip" multiple hidden></label>
+          <button class="btn" data-act="adm-paste">Paste</button>
+        </div>
+        <p class="fine" id="adm-sticker-progress" hidden></p>
       </section>
       <section class="panel" id="adm-rooms"></section>`;
     }
     renderDeal();
+    renderScoring();
     renderChatSettings();
     renderPresets();
     renderStickers();
@@ -167,6 +144,20 @@ export async function mountAdmin(app, { config, adminEmail, playerNet, toast }) 
       <p class="fine">Changes apply from the next deal in every room.</p>`;
   }
 
+  function renderScoring() {
+    const s = st.settings;
+    const total = s.scoring === 'total';
+    $('#adm-scoring').innerHTML = `<h2>Scoring</h2>
+      <div class="seg" role="radiogroup" aria-label="Scoring">
+        <button role="radio" aria-checked="${!total}" class="${total ? '' : 'on'}" data-act="adm-scoring" data-mode="classic">Each team<small>Two separate scores</small></button>
+        <button role="radio" aria-checked="${total}" class="${total ? 'on' : ''}" data-act="adm-scoring" data-mode="total">One total<small>Points cancel out</small></button>
+      </div>
+      <p class="fine">${total
+        ? 'There is one shared total that sits with one team at a time. The points a losing team takes first cancel the other team\'s points: if Team A holds 50 and Team B takes 40, Team A is left with 10. If the total reaches the losing score while a team holds it, that team loses.'
+        : 'Each team keeps its own score, and the points a losing team takes are added to it. The first team to reach the losing score loses.'}</p>
+      <p class="fine">With either, the first card of every round after the first goes to the next player of the team that's ahead. Changes apply from the next new game in every room.</p>`;
+  }
+
   function renderChatSettings() {
     const on = st.settings.allowCustomText;
     $('#adm-chatset').innerHTML = `<div class="menu-list"><button data-act="adm-custom" role="switch" aria-checked="${on}">Let players type their own messages <span class="switch ${on ? 'on' : ''}"></span></button></div>`;
@@ -183,7 +174,7 @@ export async function mountAdmin(app, { config, adminEmail, playerNet, toast }) 
   function renderStickers() {
     const list = st.stickers;
     $('#adm-stickers').innerHTML = list.length
-      ? list.map((s) => `<figure><img src="${s.data}" alt="${esc(s.name || 'Sticker')}"><button data-act="adm-del-sticker" data-id="${esc(s.id)}" aria-label="Delete sticker">×</button></figure>`).join('')
+      ? list.map((s) => `<figure><img src="${s.thumb || s.data}" alt="${esc(s.name || 'Sticker')}">${s.anim ? '<span class="adm-anim">Animated</span>' : ''}<button data-act="adm-del-sticker" data-id="${esc(s.id)}" aria-label="Delete sticker">×</button></figure>`).join('')
       : '<p class="empty">No stickers yet.</p>';
   }
 
@@ -213,7 +204,7 @@ export async function mountAdmin(app, { config, adminEmail, playerNet, toast }) 
     st.unsubs = [];
     if (!isAdmin()) return;
     const sub = (path, fn) => st.unsubs.push(net.subscribe(path, fn, (err) => toast(authMessage(err), 'error')));
-    sub('settings', (s) => { st.settings = withDefaults(s); if ($('#adm-deal')) { renderDeal(); renderChatSettings(); renderRooms(); } });
+    sub('settings', (s) => { st.settings = withDefaults(s); if ($('#adm-deal')) { renderDeal(); renderScoring(); renderChatSettings(); renderRooms(); } });
     sub('chatPresets', (v) => {
       st.presets = Object.entries(v || {}).map(([id, p]) => ({ id, ...p })).sort((a, b) => (a.order || 0) - (b.order || 0));
       if ($('#adm-presets')) renderPresets();
@@ -274,17 +265,77 @@ export async function mountAdmin(app, { config, adminEmail, playerNet, toast }) 
     if (e.target.id === 'adm-sticker-file') {
       const files = [...e.target.files];
       e.target.value = '';
-      for (const [i, file] of files.entries()) {
-        try {
-          const data = await fileToSticker(file);
-          const name = file.name.replace(/\.[^.]+$/, '').slice(0, 30);
-          await save(`stickers/${Date.now().toString(36)}${i}${Math.random().toString(36).slice(2, 5)}`, { data, name, order: net.now() + i }, null);
-        } catch (err) {
-          toast(`${file.name}: ${authMessage(err)}`, 'error');
-        }
-      }
-      if (files.length) toast(files.length === 1 ? 'Sticker added' : `${files.length} stickers added`);
+      await addStickers(files);
     }
+  });
+
+  // Add pictures, or every sticker inside a WhatsApp export zip.
+  async function addStickers(files) {
+    const progress = $('#adm-sticker-progress');
+    const show = (text) => { progress.hidden = !text; progress.textContent = text || ''; };
+    const pictures = [];
+    for (const f of files) {
+      if (isZip(f)) {
+        show(`Reading ${f.name}…`);
+        try {
+          const found = await stickersFromZip(f);
+          if (!found.length) toast(`No stickers found in ${f.name}. Export the chat with media.`, 'error');
+          pictures.push(...found);
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      } else pictures.push(f);
+    }
+    const known = new Set(st.stickers.map((s) => s.hash).filter(Boolean));
+    let added = 0;
+    let dupes = 0;
+    let stills = 0;
+    for (const [i, file] of pictures.entries()) {
+      show(`Adding sticker ${i + 1} of ${pictures.length}…`);
+      try {
+        const s = await makeSticker(file);
+        if (known.has(s.hash)) { dupes++; continue; }
+        known.add(s.hash);
+        const id = `${Date.now().toString(36)}${i}${Math.random().toString(36).slice(2, 5)}`;
+        await net.update('', {
+          [`stickers/${id}`]: { name: s.name, order: net.now() + i, thumb: s.thumb, anim: s.animated, hash: s.hash },
+          [`stickerData/${id}`]: s.full,
+        });
+        added++;
+        if (s.tooBigToMove) stills++;
+      } catch (err) {
+        toast(`${file.name}: ${authMessage(err)}`, 'error');
+      }
+    }
+    show('');
+    if (pictures.length) {
+      const bits = [`Added ${added} sticker${added === 1 ? '' : 's'}`];
+      if (dupes) bits.push(`${dupes} already there`);
+      if (stills) bits.push(`${stills} too big to stay animated`);
+      toast(bits.join(', '));
+    }
+  }
+
+  // Paste a picture copied from another app (WhatsApp: press and hold a sticker, Copy).
+  async function pasteFromClipboard() {
+    if (!navigator.clipboard || !navigator.clipboard.read) return toast('This browser can\'t paste pictures. Use Add stickers instead.', 'error');
+    try {
+      const items = await navigator.clipboard.read();
+      const files = [];
+      for (const item of items) {
+        const type = item.types.find((x) => x.startsWith('image/'));
+        if (type) files.push(new File([await item.getType(type)], `Pasted sticker.${type.split('/')[1]}`, { type }));
+      }
+      if (!files.length) return toast('There\'s no picture to paste. Copy a sticker first.', 'error');
+      await addStickers(files);
+    } catch (err) {
+      toast('Paste was blocked. Tap Paste again and allow it.', 'error');
+    }
+  }
+  document.addEventListener('paste', (e) => {
+    if (!isAdmin() || /INPUT|TEXTAREA/.test((e.target && e.target.tagName) || '')) return;
+    const files = [...((e.clipboardData && e.clipboardData.files) || [])].filter((f) => f.type.startsWith('image/'));
+    if (files.length) { e.preventDefault(); addStickers(files); }
   });
 
   app.addEventListener('click', async (e) => {
@@ -299,10 +350,16 @@ export async function mountAdmin(app, { config, adminEmail, playerNet, toast }) 
       }
       case 'adm-signout': await net.signOut(); break;
       case 'adm-deal': await save('settings', { dealStyle: t.dataset.style }); break;
+      case 'adm-scoring': await save('settings', { scoring: t.dataset.mode === 'total' ? 'total' : 'classic' }); break;
       case 'adm-shuffles': await save('settings', { shuffles: Math.min(7, Math.max(1, s.shuffles + Number(t.dataset.d))) }); break;
       case 'adm-custom': await save('settings', { allowCustomText: !s.allowCustomText }); break;
       case 'adm-del-preset': await save(`chatPresets/${t.dataset.id}`, null, 'Deleted'); break;
-      case 'adm-del-sticker': await save(`stickers/${t.dataset.id}`, null, 'Deleted'); break;
+      case 'adm-del-sticker': {
+        const id = t.dataset.id;
+        try { await net.update('', { [`stickers/${id}`]: null, [`stickerData/${id}`]: null }); toast('Deleted'); } catch (err) { toast(authMessage(err), 'error'); }
+        break;
+      }
+      case 'adm-paste': await pasteFromClipboard(); break;
       case 'adm-builtin': {
         const base = net.now();
         const updates = {};
