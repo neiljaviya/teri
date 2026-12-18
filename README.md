@@ -42,8 +42,9 @@ Signing in to the admin panel doesn't change your player identity, so you can st
 From the admin panel you can:
 
 - **Dealing**: switch between *Shuffled* (a perfect shuffle, one card at a time) and *Real-life* (see below), and set how many hand shuffles happen between rounds.
+- **Scoring**: *Each team* (two separate scores) or *One total* (see below). A change applies from the next new game in each room.
 - **Chat**: add or delete quick messages, and allow or block typed messages.
-- **Stickers**: upload pictures from your phone or computer. They're shrunk to a small size and stored in the database, so you don't need Firebase Storage or a paid plan. GIFs under 150 KB keep their animation.
+- **Stickers**: upload pictures, paste one you've copied, or pick a WhatsApp chat export (.zip) to bring in every sticker in it at once. Animated stickers (WebP, GIF or APNG up to 500 KB) keep moving; duplicates are skipped. Stickers live in the database, so you don't need Firebase Storage or a paid plan. Players only download a small preview of each sticker, plus the full sticker when someone sends it.
 - **Rooms**: see open rooms, close one, choose how long an empty room lives, and clear out rooms made before room expiry existed.
 
 ### Real-life dealing
@@ -57,7 +58,38 @@ When the admin picks *Real-life*, Teri deals the way people do at a table:
 
 The first round of every game uses a freshly shuffled pack. Fewer shuffles leave more same-suit clumps from the last round, so hands tend to be more lopsided; in testing, the longest suit in a hand averaged 11 cards with two shuffles against 10.3 with a perfect shuffle. Seven riffles is about as mixed as a perfect shuffle.
 
+### One total scoring
+
+With *One total*, there is a single shared total that sits with one team at a time. The points a losing team takes first cancel the other team's points. If Team A holds 50 and Team B loses a round worth 40, Team A is left with 10. If Team B had lost 60 instead, Team A would drop to 0 and Team B would hold 10. If the total reaches the losing score while a team holds it, that team loses.
+
+### Who gets the first card
+
+In the first round of a game a random player gets the first card. After that it goes to the next player of the team that is ahead (the team with fewer points), counting round the table from last round's first player. If the scores are level, it moves one seat on. This applies with both kinds of scoring. The player after the first-card player bids first, and the first-card player bids last.
+
+## Bots
+
+The host can fill seats with computer players. In the lobby, tap **Bots** to choose a level and fill every empty seat, or tap a single empty seat to sit there or add one bot. Tap a bot to change its level (also mid-game) or remove it (in the lobby).
+
+| Level | How it plays |
+| --- | --- |
+| Easy | Often plays a random legal card, rarely bids, never challenges |
+| Medium | Sensible rules of thumb; bids when a quick look at likely deals says its team should make it |
+| Hard | Also remembers every card played and which players have run out of a suit |
+| Extreme | Before every card, plays out hundreds of possible deals of the cards it can't see and picks the best card on average |
+
+Bots play fair: each one sees only its own cards, the bidding and the cards played, exactly like a person in that seat. They run on the host's device, so keep Teri open there. If the host leaves, whoever takes over as host takes the bots over too. Someone who joins mid-game can tap **Replace Bot …** to take a bot's seat.
+
+In bot-against-bot tests, each level beat the one below it clearly: Medium won 58 of 80 rounds against Easy, Hard won 51 of 80 against Medium, and Extreme won 26 of 30 against Hard.
+
 ## Chat and stickers
+
+### Bringing in WhatsApp stickers
+
+1. In WhatsApp, forward the stickers you want into one chat. Your own **Message yourself** chat works well because it keeps the export small.
+2. Open that chat, tap its name at the top, scroll down and tap **Export Chat**, choose to include media, then **Save to Files**.
+3. In the Teri admin panel, tap **Add stickers or a .zip** and pick that zip. Every sticker in it is added; photos and the chat text are ignored.
+
+On a computer you can also open WhatsApp Web in a browser, right-click a sticker, choose **Save image as**, and add the saved .webp file. For a single sticker on a phone, press and hold it in WhatsApp, tap **Copy**, then tap **Paste** in the admin panel (animated ones may paste as a still picture).
 
 The speech-bubble button at the top of the game opens **Quick** messages, **Stickers** and **Write** (if the admin allows typed messages). Whatever you send pops up over your seat on everyone's screen for a few seconds, and the latest messages are listed underneath. Until the admin adds quick messages, players get a built-in set (Kem cho!, Saras!, Chalo, jaldi! and a few more).
 
@@ -99,17 +131,18 @@ Keep the game open on the host's device. If the host's phone locks or drops out,
 - Bidding starts with the player after the one who received the first card and goes around until everyone else passes after the latest bid. Bids start at 14 and must go up; each bid names its trump suit.
 - The bidding team needs its bid; the other team needs 26 minus the bid. If nobody bids, the first-card player picks trump and it is a race to 13.
 - The winning bidder leads. Follow suit if you can, otherwise trump or discard. Highest trump wins, else highest card of the led suit. When identical cards are played, the later one wins.
-- The round ends the moment a team reaches its target. The losing team adds its own target to its score.
+- The round ends the moment a team reaches its target. The losing team adds its own target to its score (or, with one total scoring, its points cancel the other team's first).
 - Challenge: after the first card of the round and before the second, any player on the team that didn't set trump can challenge. The loser then takes 4 times their target.
 - If anyone holds only trumps, players with no trumps sit out the rest of the round. If a whole team is sitting out, the other team is given the remaining tricks.
 - First team to 100 points loses (the host can pick 50, 100, 150 or 200 in the lobby).
+- After the first round, the first card goes to the leading team's next player (see above).
 - Dealing is either a perfect shuffle dealt one at a time, or the real-life deal described above, chosen in the admin panel.
 
 ### Choices I made where the rules didn't say
 
 These are easy to change in [`js/engine.js`](js/engine.js):
 
-- The first card goes one seat further round each new round.
+- When the scores are level, the first card moves one seat on.
 - Passing doesn't knock you out of bidding; you can bid again when it comes back to you. Teammates may outbid each other.
 - A bid of 25 ends bidding straight away, since nobody can go higher.
 - There is no challenge in a round where nobody bid.
@@ -121,14 +154,16 @@ These are easy to change in [`js/engine.js`](js/engine.js):
 | `index.html`, `css/style.css` | The page and its styles |
 | `js/engine.js` | All game rules: deck, dealing, bidding, tricks, scoring |
 | `js/room.js` | Rooms, syncing and the host's referee |
+| `js/bots.js` | The computer players |
 | `js/main.js` | The interface |
 | `js/admin.js` | The admin panel |
+| `js/stickers.js` | Sticker import (pictures, WhatsApp zips) and loading |
 | `js/net/firebase.js`, `js/net/local.js` | Online mode and local test mode |
 | `js/config.js` | Your Firebase settings and the admin email |
 | `database.rules.json` | Security rules to paste into Firebase |
 | `vendor/firebase.js` | Firebase SDK 13.5.1, bundled so the site has no other dependencies |
 | `fonts/` | Baloo Bhai 2, Hind Vadodara and Poppins (SIL Open Font License) |
-| `test/` | Rule tests and a simulation of 300 random games |
+| `test/` | Rule tests, bot tests and a simulation of 300 random games |
 
 ## Tests
 

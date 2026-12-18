@@ -10,6 +10,7 @@
       "shuffles": { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 7" },
       "allowCustomText": { ".validate": "newData.isBoolean()" },
       "roomTtlMin": { ".validate": "newData.isNumber() && newData.val() >= 15 && newData.val() <= 1440" },
+      "scoring": { ".validate": "newData.val() === 'classic' || newData.val() === 'total'" },
       "$other": { ".validate": false }
     },
 
@@ -25,7 +26,15 @@
       ".read": "auth != null",
       "$id": {
         ".write": "auth != null && auth.token.email === 'neiljaviya4@gmail.com'",
-        ".validate": "newData.hasChildren(['data']) && newData.child('data').isString() && newData.child('data').val().beginsWith('data:image/') && newData.child('data').val().length <= 400000"
+        ".validate": "newData.hasChildren(['thumb']) && newData.child('thumb').isString() && newData.child('thumb').val().beginsWith('data:image/') && newData.child('thumb').val().length <= 60000"
+      }
+    },
+
+    "stickerData": {
+      ".read": "auth != null",
+      "$id": {
+        ".write": "auth != null && auth.token.email === 'neiljaviya4@gmail.com'",
+        ".validate": "newData.isString() && newData.val().beginsWith('data:image/') && newData.val().length <= 700000"
       }
     },
 
