@@ -72,14 +72,54 @@ The host can fill seats with computer players. In the lobby, tap **Bots** to cho
 
 | Level | How it plays |
 | --- | --- |
-| Easy | Often plays a random legal card, rarely bids, never challenges |
-| Medium | Sensible rules of thumb; bids when a quick look at likely deals says its team should make it |
-| Hard | Also remembers every card played and which players have run out of a suit |
-| Extreme | Before every card, plays out hundreds of possible deals of the cards it can't see and picks the best card on average |
+| Easy | Plays a random legal card 4 times in 10, only bids with 10 or more of a suit, never challenges. Knows one trick: leading its shortest suit. |
+| Medium | Leads short suits and pulls trumps. Before bidding it imagines the deal played out 24 times. |
+| Hard | Also counts every card, tracks who has run out of what, and plays with its partner. Imagines 60 deals before bidding. |
+| Extreme | Everything Hard does. Before each card it also plays out up to 240 possible deals of the cards it can't see, and switches to another card only when that clearly does better. |
 
 Bots play fair: each one sees only its own cards, the bidding and the cards played, exactly like a person in that seat. They run on the host's device, so keep Teri open there. If the host leaves, whoever takes over as host takes the bots over too. Someone who joins mid-game can tap **Replace Bot …** to take a bot's seat.
 
-In bot-against-bot tests, each level beat the one below it clearly: Medium won 58 of 80 rounds against Easy, Hard won 51 of 80 against Medium, and Extreme won 26 of 30 against Hard.
+### How the bots learned to play
+
+Each tactic below was tested in self-play: thousands of saved deals, each played twice with the teams swapped, so the luck of the cards cancels out. A tactic stayed only if it won more points than playing without it, and was checked again on fresh deals it was never tuned on. In all, about three million rounds were simulated. "Points per deal" below is how many more points a deal's worth of play cost the other team.
+
+**Medium** (no memory beyond its own hand)
+
+- *Pull trumps*: when its team probably holds most of the trumps still out, it leads trumps to strip the other team of theirs. It leads a low trump unless its top trump can't be beaten. On its own this was worth about 3.8 points per deal, the biggest single tactic for a bot that doesn't count cards.
+- *Short-suit lead*: when it holds at least two trumps, it leads its shortest side suit (up to 3 cards, top card first), so it runs out of that suit and can trump it later. Worth about 2.3 points per deal on its own.
+- *Support*: it considers bidding its partner's suit when it has five or more cards there.
+
+**Hard** (adds memory and counting)
+
+- *Card counting*: it knows how many copies of every card are still out, so it knows when an ace (or a king, once the aces are gone) can't be beaten.
+- *Duck*: when its best card would probably be beaten by someone still to play, it keeps it back and plays low. This was the biggest gain for Hard, about 3.2 points per deal.
+- *Cash sure winners*: it leads a card nobody can beat while that's still true.
+- *Partner's voids*: it remembers which suits its partner has run out of and leads them, so the partner can trump.
+- *Force*: on defence, it leads suits the bidding team has run out of, so they burn their trumps.
+- *Overtake*: if its partner's card is about to be beaten, it plays over it with a card nobody can beat.
+- *Discards*: with trumps in hand it throws away from its shortest suit (to trump that suit later). With no trumps left it throws from its longest suit.
+- *Careful bidding*: it imagines the deal played by strong players, not average ones, and bids only with a clear margin. The previous bots made just over half their contracts. Hard now makes about 8 in 10.
+
+**Extreme** adds the search described in the table, and imagines 120 deals before bidding.
+
+Some ideas lost in testing and were left out:
+
+- Steering clear of suits an opponent has run out of cost 0.4 to 1.1 points per deal. Making them trump costs them a trump, which is why *Force* works.
+- Assuming a player who bid a suit is long in it made bidding over-confident, costing about 4.7 points per deal.
+- Trumping a partner's trick to save it, and rushing out high cards when one trick decides the round, made no clear difference.
+
+Bot against bot over whole rounds, with teams swapped on the same deals (6 players unless noted):
+
+| Match | Points per deal | Rounds won |
+| --- | --- | --- |
+| Medium vs Easy | +14.3 | 71% |
+| Hard vs Medium | +7.1 (8 players: +9.1) | 61% (8 players: 60%) |
+| Extreme vs Hard | +15.0 (8 players: +11.8) | 71% (8 players: 71%) |
+| New Medium vs previous Medium | +4.2 | 57% |
+| New Hard vs previous Hard | +7.2 | 61% |
+| New Extreme vs previous Extreme | +10.0 | 61% |
+
+The lab scripts aren't part of the site; the tactics, their switches and each level's settings are all in [`js/bots.js`](js/bots.js) (`TACTICS` and `LEVELS`).
 
 ## Chat and stickers
 
