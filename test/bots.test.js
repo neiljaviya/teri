@@ -184,3 +184,69 @@ test('bot-only games run to the end without a single refused move', { timeout: 1
     }
   }
 });
+
+// ------------------------------------------------------------------ tactics, one at a time
+import { tableFromView, chooseCard, makeStyle, enc, dec, LEVELS, TACTICS, pickCard } from '../js/bots.js?v=8';
+
+const SI = { S: 0, D: 1, C: 2, H: 3 };
+// A table view for seat `seat` with trump `trump` set by `trumpSeat`.
+function view({ seat = 0, hand, trump = 'S', trumpSeat = 0, tricks = [], trick = [], bids = [], n = 6 }) {
+  const handInts = hand.map(enc);
+  const counts = Array.from({ length: n }, (_, i) => (i === seat ? handInts.length : 25 - tricks.length - (trick.some((p) => p[0] === i) ? 1 : 0)));
+  return {
+    n, seat, team: seat % 2, hand: handInts, counts, trump: SI[trump], trumpSeat, targets: [14, 12], tricksWon: [0, 0],
+    tricks: tricks.map((t) => t.map(([s, c]) => ({ seat: s, card: enc(c) }))),
+    trick: trick.map(([s, c]) => ({ seat: s, card: enc(c) })),
+    spect: new Array(n).fill(false), bids,
+  };
+}
+const play = (v, tactics) => dec(chooseCard(v.hand, tableFromView(v), v.seat, makeStyle({ tactics })));
+
+test('every tactic a level uses is a real tactic', () => {
+  for (const [name, lv] of Object.entries(LEVELS)) for (const t of lv.tactics) assert.ok(TACTICS[t], `${name}: ${t}`);
+});
+
+test('short-suit lead: open with the suit you hold least of', () => {
+  const v = view({ hand: ['AS', 'KS', 'QS', 'JS', '10S', 'KD', 'AH', 'KH', 'QH', '9H', '8H', 'AC', 'KC', 'QC', '9C'] });
+  assert.equal(play(v, []), 'AH'); // without the tactic: lead from the long suit
+  assert.equal(play(v, ['shortLead']), 'KD');
+});
+
+test("partner's void: lead the suit partner has run out of", () => {
+  // Trick 1: seat 0 led a heart, partner (seat 2) threw a club, so partner has no hearts.
+  const t1 = [[0, '9H'], [1, '10H'], [2, '8C'], [3, 'JH'], [4, 'QH'], [5, 'KH']];
+  const v = view({ seat: 4, trumpSeat: 0, hand: ['10H', '9H', 'KD', 'QD', 'JD', '10D', '9D', '8D', 'QC'], tricks: [t1] });
+  assert.equal(play(v, []), '8D'); // without the tactic: low from the long suit
+  assert.equal(play(v, ['voids', 'mateVoidLead']), '9H');
+});
+
+test('duck: keep a high card back when it would probably be beaten', () => {
+  // Seat 1 led the 9 of hearts; we (seat 2) hold the K and 8; six aces of hearts are still out.
+  const v = view({ seat: 2, trumpSeat: 1, trump: 'S', hand: ['KH', '8H', 'AS', '9D', '10C'], trick: [[1, '9H']] });
+  assert.equal(play(v, ['count']), 'KH');
+  assert.equal(play(v, ['count', 'duck']), '8H');
+});
+
+test('cash a sure winner: the last ace of a suit', () => {
+  // Five diamond aces have gone; ours is the last one.
+  const tricks = [0, 1, 2, 3, 4].map((k) => [[k % 6, 'AD'], [(k + 1) % 6, '9D'], [(k + 2) % 6, '9D'], [(k + 3) % 6, '10D'], [(k + 4) % 6, '10D'], [(k + 5) % 6, '8D']]);
+  const v = view({ seat: 0, hand: ['AD', 'JH', '10H', '9H', '8H', 'QC', 'JC', '9S'], tricks });
+  assert.equal(play(v, ['count', 'cashSure']), 'AD');
+});
+
+test('force: on defence, lead a suit the bidding team has run out of', () => {
+  // Seat 1 (bidding team, trumps) threw a heart on a club lead: no clubs left there.
+  const t1 = [[0, '9C'], [1, '8H'], [2, '10C'], [3, 'JC'], [4, 'QC'], [5, 'KC']];
+  const v = view({ seat: 0, trumpSeat: 1, trump: 'S', hand: ['AD', 'KD', 'QD', 'JD', '10D', 'QC', '9C', 'AH'], tricks: [t1] });
+  assert.equal(play(v, ['voids']), 'AD');
+  assert.equal(play(v, ['voids', 'force']), '9C');
+});
+
+test('extreme search always returns a legal card', () => {
+  const v = view({ seat: 2, trumpSeat: 1, hand: ['KH', '8H', 'AS', '9D', '10C'], trick: [[1, '9H']] });
+  const me = { n: 6, seat: 2, team: 0, hand: v.hand, counts: v.counts };
+  const saved = LEVELS.extreme.search;
+  LEVELS.extreme.search = { ...saved, ms: 0, min: 8, max: 8 };
+  for (let k = 0; k < 5; k++) assert.ok(['KH', '8H'].includes(dec(pickCard(me, tableFromView(v), 'extreme', fastRng(k)))));
+  LEVELS.extreme.search = saved;
+});
