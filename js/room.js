@@ -15,7 +15,7 @@
 //   settings, chatPresets, stickers   set from the admin panel
 
 import { createGame, applyAction, publicView, sortHand, isBot } from './engine.js?v=8';
-import { nextBotMove, botWaiting, botDelay } from './bots.js?v=8';
+import { nextBotMove, botWaiting, botDelay } from './bots.js?v=9';
 
 export const DEFAULT_SETTINGS = { dealStyle: 'random', shuffles: 3, allowCustomText: true, roomTtlMin: 30, scoring: 'classic' };
 export const withDefaults = (s) => ({ ...DEFAULT_SETTINGS, ...(s || {}) });

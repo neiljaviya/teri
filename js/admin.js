@@ -1,7 +1,7 @@
 // The admin panel (open the site with ?admin). Only the admin email can sign
 // in here; the database rules enforce the same thing on every write.
 
-import { DEFAULT_SETTINGS, withDefaults, sweepRooms } from './room.js?v=8';
+import { DEFAULT_SETTINGS, withDefaults, sweepRooms } from './room.js?v=9';
 import { makeSticker, stickersFromZip, isZip } from './stickers.js?v=7';
 
 export const BUILTIN_PRESETS = ['Kem cho!', 'Saras!', 'Chalo, jaldi!', 'Nice one!', 'Well played', 'Oops', 'Good luck', 'Thank you', 'One more round?'];

@@ -1,7 +1,7 @@
 // Every import carries the release number so a device never mixes old and new files.
 import { createLocalNet } from './net/local.js?v=7';
-import { Room, createRoom, watchLobbies, normalizeCode, sweepRooms, withDefaults } from './room.js?v=8';
-import { BUILTIN_PRESETS } from './admin.js?v=8';
+import { Room, createRoom, watchLobbies, normalizeCode, sweepRooms, withDefaults } from './room.js?v=9';
+import { BUILTIN_PRESETS } from './admin.js?v=9';
 import { cachedFull, loadFull } from './stickers.js?v=7';
 import {
   SUITS, SUIT_SYMBOL as SYM, SUIT_NAME, suitOf, rankOf, teamOf, legalCards, cardLabel,
@@ -25,9 +25,9 @@ const EASE = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
 const BOT_ICON = '<svg class="bot-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6v2.9" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="12" cy="2.8" r="1.4" fill="currentColor"/><rect x="4.6" y="6.6" width="14.8" height="12" rx="4.2" fill="none" stroke="currentColor" stroke-width="1.9"/><circle cx="9.4" cy="12.4" r="1.7" fill="currentColor"/><circle cx="14.6" cy="12.4" r="1.7" fill="currentColor"/><path d="M2.4 10.8v3.4M21.6 10.8v3.4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>';
 const LEVEL_BLURB = {
   easy: 'Plays loosely and rarely bids',
-  medium: 'Sensible play, bids on good hands',
-  hard: 'Counts every card played',
-  extreme: 'Thinks through possible deals',
+  medium: 'Leads short suits, pulls trumps',
+  hard: 'Counts cards, reads its partner',
+  extreme: 'Hard, plus thinks deals through',
 };
 
 export const THEMES = [
@@ -245,7 +245,7 @@ async function boot() {
   const params = new URLSearchParams(location.search);
   if (params.has('admin')) {
     ui.screen = 'admin';
-    const { mountAdmin } = await import('./admin.js?v=8');
+    const { mountAdmin } = await import('./admin.js?v=9');
     return mountAdmin($('#app'), { config: loaded.config, adminEmail: loaded.adminEmail || 'test mode', playerNet: ui.net, toast });
   }
   // Admin settings, and a sweep of rooms everyone has walked away from.
